@@ -5,12 +5,14 @@ import Foundation
 ///  1. File recognition ≠ compatibility. A detected file is only "supported"
 ///     when a concrete, legitimate execution backend exists for its format.
 ///  2. Xbox GDK console binaries are never reported as runnable on macOS.
-///  3. Every verdict carries the technical reasoning, not just a status.
+///  3. Standard Windows PC executables are classified as Wine/GPTK candidates
+///     — clearly distinct from console builds.
+///  4. Every verdict carries the technical reasoning, not just a status.
 public enum CompatibilityService {
 
-    private static let nativeBackendID = "native-macho"
-    private static let windowsBackendID = "windows-compat-layer"
-    private static let xboxBackendID = "xbox-console"
+    private static let nativeBackendID = NativeMacBackend.backendID
+    private static let wineBackendID = WineBackend.backendID
+    private static let gptkBackendID = GamePortingToolkitBackend.backendID
 
     // MARK: Per-executable verdicts
 
@@ -18,7 +20,7 @@ public enum CompatibilityService {
         switch file.format {
         case .machOArm64:
             return CompatibilityVerdict(
-                status: .supported,
+                status: .supportedNative,
                 headline: "Native ARM64 macOS executable",
                 details: [
                     "\(file.name) is a Mach-O binary built for Apple Silicon.",
@@ -28,11 +30,11 @@ public enum CompatibilityService {
 
         case .machOUniversal:
             return CompatibilityVerdict(
-                status: .supported,
+                status: .supportedNative,
                 headline: "Universal macOS executable",
                 details: [
                     "\(file.name) is a universal Mach-O binary (multiple architectures).",
-                    "macOS will select the native ARM64 slice when present; otherwise it falls back to Rosetta 2.",
+                    "macOS selects the native ARM64 slice when present; otherwise it falls back to Rosetta 2.",
                 ],
                 candidateBackendIDs: [nativeBackendID])
 
@@ -83,7 +85,7 @@ public enum CompatibilityService {
         }
 
         // Xbox console / GDK detection — by import-table evidence and by
-        // string markers, both independent signals.
+        // string markers, two independent signals.
         let importsLower = Set(analysis.imports.map { $0.lowercased() })
         let markerLower = Set(analysis.markers.map { $0.lowercased() })
         let consoleEvidence = importsLower.union(markerLower)
@@ -100,28 +102,35 @@ public enum CompatibilityService {
                 details.append("Imported system libraries: \(analysis.imports.prefix(8).joined(separator: ", ")).")
             }
             details += [
-                "Windows compatibility layers (Wine, CrossOver, Whisky) implement the Windows API, not the Xbox console OS — they cannot execute this binary.",
-                "There is no legitimate, documented way to execute an Xbox GDK console title on Apple Silicon macOS.",
+                "This is not an ordinary Windows PC executable: Wine and Windows compatibility layers implement the Windows API, not the Xbox console OS.",
+                "There is no legitimate, documented way for Napoleon to execute an Xbox GDK console title on Apple Silicon macOS.",
                 "Napoleon will not attempt to launch this title and will not modify, decrypt, or circumvent any game files.",
             ]
             return CompatibilityVerdict(
-                status: .incompatibleConsole,
+                status: .windowsGDKConsole,
                 headline: "Xbox Series X|S console build — cannot run on macOS",
                 details: details,
-                candidateBackendIDs: [xboxBackendID])
+                candidateBackendIDs: [])
         }
 
-        // Generic Windows PE.
+        // Plain Windows PC executable → genuine Wine/GPTK candidate.
+        var details: [String] = [
+            "\(file.name) is a \(machineText) Windows PE (subsystem \(analysis.subsystem.map(String.init) ?? "unknown")).",
+            "No Xbox GDK console indicators were found — this classifies as a standard Windows PC executable.",
+            "Wine-compatible execution requires an installed, validated Wine or Game Porting Toolkit runtime; see the Runtime Manager for the current status.",
+            "Graphics translation (D3DMetal) applies only to a verified GPTK runtime; without it, Wine falls back to its built-in graphics path.",
+        ]
+        if !analysis.imports.isEmpty {
+            details.append("Imported system libraries: \(analysis.imports.prefix(8).joined(separator: ", ")).")
+        }
+        if file.format == .peArm64 {
+            details.append("ARM64 Windows binaries have limited Wine support; launching may fail at runtime.")
+        }
         return CompatibilityVerdict(
-            status: .incompatibleWindows,
-            headline: "Windows executable — requires Windows or a compatibility layer",
-            details: [
-                "\(file.name) is a \(machineText) Windows PE (subsystem \(analysis.subsystem.map(String.init) ?? "unknown")).",
-                "Napoleon executes native Mach-O binaries only; it cannot run Windows PEs directly.",
-                "Third-party Windows compatibility layers exist for macOS but none is bundled, configured, or verified with this title.",
-                "No execution will be attempted until such a backend is explicitly installed and verified by the user.",
-            ],
-            candidateBackendIDs: [windowsBackendID])
+            status: .windowsPCGame,
+            headline: "Windows PC game — Wine or Game Porting Toolkit required",
+            details: details,
+            candidateBackendIDs: [wineBackendID, gptkBackendID])
     }
 
     // MARK: Whole-title verdicts
@@ -139,16 +148,32 @@ public enum CompatibilityService {
 
         let perFile = files.map { verdict(for: $0) }
 
-        if let native = perFile.first(where: { $0.status == .supported }) { return native }
+        if let native = perFile.first(where: { $0.status == .supportedNative }) { return native }
         if let rosetta = perFile.first(where: { $0.status == .rosettaRequired }) { return rosetta }
-        if let console = perFile.first(where: { $0.status == .incompatibleConsole }) { return console }
-        if let windows = perFile.first(where: { $0.status == .incompatibleWindows }) { return windows }
+        if let console = perFile.first(where: { $0.status == .windowsGDKConsole }) { return console }
+        if let windows = perFile.first(where: { $0.status == .windowsPCGame }) { return windows }
         if let unknown = perFile.first(where: { $0.status == .unknown }) { return unknown }
         return perFile.first ?? CompatibilityVerdict(
             status: .dataOnly, headline: "Data only", details: [], candidateBackendIDs: [])
     }
 
-    public static func isLaunchable(_ verdict: CompatibilityVerdict) -> Bool {
-        verdict.status == .supported || verdict.status == .rosettaRequired
+    /// Whether any backend can run this title, given the current backend set.
+    /// Called with live backend states — never a static assumption.
+    @MainActor
+    public static func isLaunchable(_ verdict: CompatibilityVerdict,
+                                    backends: [any LaunchBackend]) -> Bool {
+        guard !verdict.candidateBackendIDs.isEmpty else { return false }
+        return verdict.candidateBackendIDs.contains { candidateID in
+            backends.contains { backend in
+                backend.info.id == candidateID && backend.info.status == .ready
+            }
+        }
+    }
+
+    /// Formats a title's executables that a given backend can run.
+    @MainActor
+    public static func launchableExecutables(_ files: [DiscoveredFile],
+                                             backend: any LaunchBackend) -> [DiscoveredFile] {
+        files.filter { backend.canLaunch($0) }
     }
 }

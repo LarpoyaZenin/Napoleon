@@ -29,10 +29,10 @@ enum Theme {
 
     static func statusColor(_ status: CompatibilityStatus) -> Color {
         switch status {
-        case .supported: return statusGreen
+        case .supportedNative: return statusGreen
         case .rosettaRequired: return statusYellow
-        case .incompatibleConsole: return statusRed
-        case .incompatibleWindows: return statusYellow
+        case .windowsPCGame: return statusYellow
+        case .windowsGDKConsole: return statusRed
         case .dataOnly: return statusGray
         case .unknown: return statusGray
         }
@@ -96,8 +96,4 @@ struct KeyValueRow: View {
         }
         .padding(.vertical, 3)
     }
-}
-
-extension Color {
-    static let napoleonAccent = Theme.accent
 }

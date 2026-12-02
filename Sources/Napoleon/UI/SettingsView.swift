@@ -49,6 +49,50 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
             }
 
+            Section("Runtimes") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Wine binary")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    HStack {
+                        Text(UserDefaults.standard.string(forKey: AppState.winePathKey)?.isEmpty == false
+                             ? UserDefaults.standard.string(forKey: AppState.winePathKey)!
+                             : "Automatic detection")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("Choose…") {
+                            chooseWineExecutable()
+                        }
+                        Button("Clear") { Task { await state.setWinePath(nil) } }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Game Porting Toolkit root")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Theme.textSecondary)
+                    HStack {
+                        Text(UserDefaults.standard.string(forKey: AppState.gptkPathKey)?.isEmpty == false
+                             ? UserDefaults.standard.string(forKey: AppState.gptkPathKey)!
+                             : "Automatic detection")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Button("Choose…") {
+                            chooseGPTKDirectory()
+                        }
+                        Button("Clear") { Task { await state.setGPTKPath(nil) } }
+                    }
+                }
+                Text("Napoleon detects runtimes automatically; these overrides take precedence when valid. Napoleon never installs runtimes silently.")
+                    .font(.caption)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+
             Section("Startup") {
                 Toggle("Scan game directory on launch", isOn: $scanOnLaunch)
             }
@@ -68,6 +112,26 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
         .frame(width: 520, height: 480)
+    }
+
+    private func chooseWineExecutable() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.canCreateDirectories = false
+        panel.message = "Choose the wine (or wine64) executable."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await state.setWinePath(url.path) }
+    }
+
+    private func chooseGPTKDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.message = "Choose the Game Porting Toolkit root directory."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await state.setGPTKPath(url.path) }
     }
 
     private func chooseDirectory() {

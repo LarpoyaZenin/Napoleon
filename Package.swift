@@ -23,8 +23,8 @@ let package = Package(
             dependencies: ["NapoleonCore"],
             path: "Sources/NapoleonCLI"
         ),
-        // Standalone test runner (XCTest is unavailable with Command Line Tools).
-        .executableTarget(
+        // Real XCTest suite (full Xcode installed).
+        .testTarget(
             name: "NapoleonTests",
             dependencies: ["NapoleonCore"],
             path: "Tests/NapoleonTests"

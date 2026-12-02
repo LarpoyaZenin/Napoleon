@@ -61,7 +61,20 @@ public actor GameScanner {
 
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
-            if isDir.boolValue { continue }
+
+            // Application bundles are executable containers: classify them and
+            // stop descending (their resources are not game assets).
+            if isDir.boolValue {
+                if item.pathExtension.lowercased() == "app" {
+                    if let bundleFile = analyzeAppBundle(item, root: root) {
+                        totalBytes += bundleFile.size
+                        categoryCounts[.executable, default: 0] += 1
+                        files.append(bundleFile)
+                    }
+                    enumerator?.skipDescendants()
+                }
+                continue
+            }
 
             // Regular file only.
             guard let values = try? item.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
@@ -107,6 +120,52 @@ public actor GameScanner {
             category: "scanner",
             message: "Scanned \(root.path): \(report.fileCount) files, \(titles.count) title(s), \(errors.count) issue(s)")
         return report
+    }
+
+    // MARK: Application bundles
+
+    /// Analyzes an .app bundle: resolves its actual executable and detects the
+    /// real binary architecture. Bounded: Info.plist + executable headers only.
+    private func analyzeAppBundle(_ bundleURL: URL, root: URL) -> DiscoveredFile? {
+        guard let bundle = Bundle(url: bundleURL) else { return nil }
+        guard let executableURL = bundle.executableURL,
+              let fh = try? FileHandle(forReadingFrom: executableURL) else { return nil }
+        defer { try? fh.close() }
+        guard let head = try? fh.read(upToCount: 16384), head.count >= 16 else { return nil }
+
+        let format: ExecutableFormat
+        if let machO = PEAnalyzer.machOFormat(head) {
+            format = machO
+        } else if PEAnalyzer.parsePE(head) != nil {
+            format = .unknown
+        } else {
+            return nil
+        }
+
+        // Bounded size: sum direct contents up to depth 3.
+        var size: Int64 = 0
+        let enumerator = FileManager.default.enumerator(
+            at: bundleURL,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey])
+        while let child = enumerator?.nextObject() as? URL {
+            let depth = child.path.components(separatedBy: "/").count
+                - bundleURL.path.components(separatedBy: "/").count
+            if depth > 3 { enumerator?.skipDescendants(); continue }
+            if let values = try? child.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+               values.isRegularFile == true {
+                size += Int64(values.fileSize ?? 0)
+            }
+        }
+
+        return DiscoveredFile(
+            id: bundleURL.path,
+            name: bundleURL.lastPathComponent,
+            relativePath: String(bundleURL.path.dropFirst(root.path.count + 1)),
+            url: bundleURL,
+            size: size,
+            category: .executable,
+            format: format,
+            peAnalysis: PEAnalysis(format: format, subsystem: nil, imports: [], markers: []))
     }
 
     // MARK: Classification

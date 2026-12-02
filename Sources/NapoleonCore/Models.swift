@@ -114,26 +114,8 @@ public struct DiscoveredFile: Identifiable, Sendable, Hashable {
 }
 
 // MARK: - Compatibility
-
-public enum CompatibilityStatus: String, Sendable, CaseIterable {
-    case supported
-    case rosettaRequired
-    case incompatibleConsole
-    case incompatibleWindows
-    case dataOnly
-    case unknown
-
-    public var label: String {
-        switch self {
-        case .supported: return "Supported"
-        case .rosettaRequired: return "Requires Rosetta 2"
-        case .incompatibleConsole: return "Console build — not runnable on macOS"
-        case .incompatibleWindows: return "Requires Windows"
-        case .dataOnly: return "Data / system image only"
-        case .unknown: return "Unrecognized format"
-        }
-    }
-}
+// CompatibilityStatus lives in Execution/ExecutionModels.swift next to the
+// execution engine that interprets it.
 
 public struct CompatibilityVerdict: Sendable, Hashable {
     public let status: CompatibilityStatus

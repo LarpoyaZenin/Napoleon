@@ -203,7 +203,7 @@ public enum PEAnalyzer {
 
     static func scanMarkers(_ fh: FileHandle, limit: Int) -> [String] {
         var found: [String] = []
-        var markerData: [Data] = consoleMarkers.map { Data($0.utf8) }
+        let markerData: [Data] = consoleMarkers.map { Data($0.utf8) }
         try? fh.seek(toOffset: 0)
         var offset = 0
         let chunkSize = 4 << 20

@@ -10,7 +10,8 @@ if [[ "${1:-}" == "--debug" ]]; then CONFIG="debug"; fi
 echo "▶ Building Napoleon ($CONFIG, arm64)…"
 swift build -c "$CONFIG" --arch arm64
 
-BIN=".build/arm64-apple-macosx/$CONFIG/Napoleon"
+BIN=".build/out/Products/$CONFIG/Napoleon"          # Xcode-style SwiftPM output
+[[ -f "$BIN" ]] || BIN=".build/arm64-apple-macosx/$CONFIG/Napoleon"  # classic SwiftPM output
 [[ -f "$BIN" ]] || BIN=".build/$CONFIG/Napoleon"
 [[ -f "$BIN" ]] || { echo "✗ Binary not found"; exit 1; }
 

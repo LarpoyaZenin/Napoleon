@@ -2,7 +2,7 @@ import SwiftUI
 import NapoleonCore
 
 enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
-    case dashboard, library, diagnostics
+    case dashboard, library, execution, runtimes, diagnostics
 
     var id: String { rawValue }
 
@@ -10,6 +10,8 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .dashboard: return "Dashboard"
         case .library: return "Library"
+        case .execution: return "Execution"
+        case .runtimes: return "Runtime Manager"
         case .diagnostics: return "Diagnostics"
         }
     }
@@ -18,6 +20,8 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .dashboard: return "gauge.with.dots"
         case .library: return "square.grid.2x2"
+        case .execution: return "play.circle"
+        case .runtimes: return "wrench.and.screwdriver"
         case .diagnostics: return "waveform.path.ecg"
         }
     }
@@ -99,6 +103,8 @@ struct RootView: View {
         switch selection {
         case .dashboard: DashboardView()
         case .library: LibraryView()
+        case .execution: ExecutionView()
+        case .runtimes: RuntimeManagerView()
         case .diagnostics: DiagnosticsView()
         }
     }
@@ -107,6 +113,8 @@ struct RootView: View {
         switch selection {
         case .dashboard: return "Dashboard"
         case .library: return "Game Library"
+        case .execution: return "Execution"
+        case .runtimes: return "Runtime Manager"
         case .diagnostics: return "Diagnostics"
         }
     }

@@ -10,8 +10,10 @@ struct DashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 hero
+                runningSection
                 systemGrid
                 librarySummary
+                recentLaunchSection
                 quickActions
             }
             .padding(28)
@@ -25,6 +27,7 @@ struct DashboardView: View {
             samplingTask?.cancel()
             samplingTask = nil
         }
+        .task { await state.syncExecution() }
     }
 
     // MARK: Hero
@@ -175,6 +178,82 @@ struct DashboardView: View {
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    // MARK: Running games
+
+    @ViewBuilder
+    private var runningSection: some View {
+        if !state.runningGames.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Image(systemName: "play.circle")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.accent)
+                    Text("Running now")
+                        .font(.headline)
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                }
+                ForEach(state.runningGames) { game in
+                    HStack(spacing: 10) {
+                        Circle()
+                            .fill(game.isAlive ? Theme.statusGreen : Theme.statusGray)
+                            .frame(width: 7, height: 7)
+                        Text(game.titleName)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(game.backendName)
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        Spacer()
+                        if game.stats != .unavailable {
+                            Text(String(format: "%.0f%% CPU · %@", game.stats.cpuPercent,
+                                        ByteCountFormatter.string(fromByteCount: Int64(game.stats.memoryBytes), countStyle: .memory)))
+                                .font(.caption)
+                                .foregroundStyle(Theme.textTertiary)
+                        }
+                        Text(String(format: "%.0f s", game.runDuration))
+                            .font(.caption)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    .padding(12)
+                    .card(elevated: true)
+                }
+            }
+        }
+    }
+
+    // MARK: Recent launches
+
+    private var recentLaunchSection: some View {
+        Group {
+            if !state.launchHistory.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                        Text("Recent launches")
+                            .font(.headline)
+                            .foregroundStyle(Theme.textPrimary)
+                        Spacer()
+                    }
+                    ForEach(state.launchHistory.prefix(4)) { record in
+                        HStack(spacing: 10) {
+                            Text(record.gameName)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Text(record.outcomeLabel)
+                                .font(.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
         }
     }
 

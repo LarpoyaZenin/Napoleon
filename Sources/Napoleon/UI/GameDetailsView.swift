@@ -1,7 +1,10 @@
 import SwiftUI
+import AppKit
 import NapoleonCore
 
-/// Full compatibility report for a selected title.
+/// Full compatibility + launch view for a selected title. Every control here
+/// is wired to real execution state — Play launches, Stop terminates, and the
+/// launch log shows the actual runtime output.
 struct GameDetailsView: View {
     @Environment(AppState.self) private var state
     let title: GameTitle
@@ -11,6 +14,7 @@ struct GameDetailsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 verdictCard
+                launchCard
                 executableCard
                 backendCard
                 Spacer(minLength: 8)
@@ -19,6 +23,16 @@ struct GameDetailsView: View {
         }
         .background(Theme.background)
         .navigationTitle(title.name)
+        .task { await state.syncExecution() }
+        .onAppear {
+            if selectedBackendID == nil {
+                selectedBackendID = readyBackends.first?.id
+            }
+        }
+    }
+
+    private var executable: DiscoveredFile? {
+        title.executables.first
     }
 
     // MARK: Header
@@ -85,6 +99,110 @@ struct GameDetailsView: View {
         .card()
     }
 
+    // MARK: Launch
+
+    private var readyBackends: [BackendInfo] {
+        state.backends.filter { info in
+            title.verdict.candidateBackendIDs.contains(info.id) && info.status == .ready
+        }
+    }
+
+    @State private var selectedBackendID: String?
+
+    private var launchCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Launch")
+                .font(.headline)
+                .foregroundStyle(Theme.textPrimary)
+
+            if readyBackends.isEmpty {
+                Label("No ready backend for this title. Check the Runtime Manager.", systemImage: "exclamationmark.triangle")
+                    .font(.callout)
+                    .foregroundStyle(Theme.statusYellow)
+            } else {
+                HStack(spacing: 10) {
+                    Picker("Backend", selection: $selectedBackendID) {
+                        ForEach(readyBackends) { backend in
+                            Text(backend.name).tag(backend.id)
+                        }
+                    }
+                    .frame(maxWidth: 320)
+                    Spacer()
+                }
+            }
+
+            if let exec = executable {
+                HStack(spacing: 10) {
+                    TextField("Launch arguments", text: Binding(
+                        get: { UserDefaults.standard.string(forKey: AppState.launchArgumentsKey(for: exec.url.path)) ?? "" },
+                        set: { AppState.setStoredArguments($0, for: exec.url.path) }))
+                        .textFieldStyle(.roundedBorder)
+                    Text("(space-separated)")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                KeyValueRow(key: "Executable", value: exec.url.path)
+                KeyValueRow(key: "Working directory", value: exec.url.deletingLastPathComponent().path)
+            }
+
+            Divider().overlay(Theme.border)
+            controlsRow
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    @ViewBuilder
+    private var controlsRow: some View {
+        let launchable = !readyBackends.isEmpty
+        let runningInstance = state.runningGames.first { $0.executableURL == executable?.url }
+        HStack(spacing: 12) {
+            Button {
+                Task { await launch() }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .padding(.horizontal, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(launchable ? Theme.accent : Theme.statusGray)
+            .disabled(!launchable)
+            .help(launchable ? "Launch \(title.name)" : "No ready backend — see Runtime Manager")
+
+            if let running = runningInstance, running.isAlive {
+                Button(role: .destructive) {
+                    Task { await state.stop(running) }
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+            }
+
+            Button("Open game folder") {
+                NSWorkspace.shared.open(title.directory)
+            }
+
+            Spacer()
+
+            if let message = state.lastLaunchMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private func launch() async {
+        guard let exec = executable else { return }
+        let args = AppState.storedArguments(for: exec.url.path)
+        do {
+            try await state.launch(title, backendID: selectedBackendID, arguments: args)
+        } catch {
+            // Message already surfaced in lastLaunchMessage / logs.
+        }
+    }
+
     // MARK: Executables
 
     private var executableCard: some View {
@@ -95,7 +213,7 @@ struct GameDetailsView: View {
             ForEach(title.executables) { exec in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
-                        Image(systemName: "app")
+                        Image(systemName: exec.url.pathExtension.lowercased() == "app" ? "app.badge" : "app")
                             .font(.system(size: 12))
                             .foregroundStyle(Theme.accent)
                         Text(exec.name)
@@ -134,7 +252,7 @@ struct GameDetailsView: View {
     private var backendCard: some View {
         let relevant = state.backends.filter { title.verdict.candidateBackendIDs.contains($0.id) }
         return VStack(alignment: .leading, spacing: 12) {
-            Text("Execution backends")
+            Text("Execution backends for this title")
                 .font(.headline)
                 .foregroundStyle(Theme.textPrimary)
             if relevant.isEmpty {
@@ -162,42 +280,9 @@ struct GameDetailsView: View {
                 .padding(14)
                 .card(elevated: true)
             }
-
-            launchControls
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
-    }
-
-    @ViewBuilder
-    private var launchControls: some View {
-        let launchable = CompatibilityService.isLaunchable(title.verdict)
-        Divider().overlay(Theme.border)
-        HStack(spacing: 12) {
-            Button {
-                Task { await state.launch(title) }
-            } label: {
-                Label("Launch", systemImage: "play.fill")
-                    .padding(.horizontal, 4)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(launchable ? Theme.accent : Theme.statusGray)
-            .disabled(!launchable)
-
-            if !launchable {
-                Text("Launching is disabled: no legitimate execution path exists for this title on macOS.")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let message = state.lastLaunchMessage {
-                Spacer()
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textSecondary)
-                    .textSelection(.enabled)
-            }
-        }
     }
 }

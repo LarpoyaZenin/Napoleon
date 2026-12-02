@@ -1,8 +1,11 @@
 import SwiftUI
+import AppKit
 import NapoleonCore
 
 struct DiagnosticsView: View {
     @Environment(AppState.self) private var state
+
+    @State private var exportConfirmation: String?
 
     var body: some View {
         ScrollView {
@@ -10,12 +13,20 @@ struct DiagnosticsView: View {
                 systemSection
                 appSection
                 backendSection
+                launchHistorySection
                 logSection
             }
             .padding(28)
         }
         .background(Theme.background)
         .task { await state.refreshLogs() }
+        .alert("Diagnostic report saved", isPresented: Binding(
+            get: { exportConfirmation != nil },
+            set: { if !$0 { exportConfirmation = nil } })) {
+            Button("OK", role: .cancel) { exportConfirmation = nil }
+        } message: {
+            Text(exportConfirmation ?? "")
+        }
     }
 
     // MARK: System
@@ -111,6 +122,61 @@ struct DiagnosticsView: View {
                 }
             }
             .padding(16)
+        }
+    }
+
+    // MARK: Launch history
+
+    private var launchHistorySection: some View {
+        section(title: "Launch history", icon: "clock.arrow.circlepath") {
+            VStack(alignment: .leading, spacing: 10) {
+                if state.launchHistory.isEmpty {
+                    Text("No launches recorded yet.")
+                        .font(.caption)
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                ForEach(state.launchHistory.prefix(20)) { record in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Text(Self.timeFormatter.string(from: record.date))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(Theme.textTertiary)
+                            Text(record.gameName)
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Text(record.outcomeLabel)
+                                .font(.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                        Text("\(record.backendName) · \(record.executablePath) · pid \(record.pid) · \(String(format: "%.1f", record.launchDuration)) s")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(Theme.textTertiary)
+                            .textSelection(.enabled)
+                    }
+                }
+                HStack(spacing: 10) {
+                    Button("Export report…") { Task { await exportReport() } }
+                        .disabled(state.launchHistory.isEmpty)
+                    Button("Clear history", role: .destructive) { Task { await state.clearLaunchHistory() } }
+                        .disabled(state.launchHistory.isEmpty)
+                    Spacer()
+                }
+            }
+            .padding(16)
+        }
+    }
+
+    private func exportReport() async {
+        let text = await state.exportHistoryText()
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Napoleon-launch-report.txt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            exportConfirmation = "Report written to \(url.path)"
+        } catch {
+            exportConfirmation = "Export failed: \(error.localizedDescription)"
         }
     }
 

@@ -1,8 +1,53 @@
 # Napoleon
 
-A native macOS game launcher, engineered for **Apple M1 Pro · 16 GB unified memory · ARM64 · macOS Tahoe**.
+A native macOS game launcher with a real execution engine, engineered for
+**Apple M1 Pro · 16 GB unified memory · ARM64 · macOS Tahoe**.
 
 Swift 6 · SwiftUI · SwiftPM · strictly native ARM64 · zero third-party dependencies.
+
+---
+
+## Execution architecture (v2)
+
+```
+NapoleonCore/
+├── Execution/
+│   ├── ExecutionManager.swift   # validate → launch → verify → monitor → record
+│   ├── RunningGame.swift        # per-session process tracking, exit codes, logs
+│   ├── ProcessMonitor.swift     # real CPU/memory sampling via proc_pid_rusage
+│   ├── LaunchHistory.swift      # persisted JSON history + exportable reports
+│   ├── OutputCapture.swift      # bounded stdout/stderr capture flushed to disk
+│   ├── ShellRunner.swift        # bounded auxiliary commands (wine --version, wineboot)
+│   └── ExecutionModels.swift    # requests, errors, statuses
+├── Backends/
+│   ├── LaunchBackend.swift      # backend protocol + graceful terminator
+│   ├── NativeMacBackend.swift   # Mach-O + .app bundles (NSWorkspace), verified
+│   ├── WineBackend.swift        # real Wine execution for genuine Windows PC games
+│   └── GamePortingToolkitBackend.swift  # GPTK/D3DMetal path-based detection
+├── Runtime/
+│   ├── RuntimeManager.swift     # Wine/GPTK/Rosetta detection & validation
+│   └── WinePrefixManager.swift  # isolated prefixes under Application Support
+```
+
+### Backends
+
+| Backend | Status | Notes |
+|---|---|---|
+| **Native macOS** | Ready | Mach-O executables and `.app` bundles; verified process creation, pid tracking, stdout/stderr capture, exit codes, graceful stop (SIGINT→SIGTERM→SIGKILL), duplicate-launch prevention. |
+| **Wine** | Ready *if and only if* a Wine installation is detected **and** validated (`wine --version`) on this machine | Genuine Windows PC executables only. Xbox GDK console executables are refused at the compatibility layer **and** again at the backend. Isolated prefixes are created automatically under `Application Support/Napoleon/WinePrefixes/`. |
+| **Game Porting Toolkit** | Ready *iff* a GPTK tree with its Wine binary is detected; D3DMetal availability is reported from detected component files | Path-based detection incl. Homebrew Cellar + a user-configurable root. Napoleon never downloads Apple's proprietary runtime. |
+| Xbox GDK console builds | **Never launchable** | Honest verdict with full technical reasoning; console-only libraries (`d3d12_xs.dll`, GDK runtime) have no legitimate macOS execution path. |
+
+### Launch lifecycle
+
+Validate game → validate executable → select backend → validate backend/runtime →
+prepare environment (prefix) → spawn process → **verify process creation (pid > 0)** →
+monitor (2 s sampling; no idle cost) → record exit status → produce diagnostic report.
+
+### Metrics are measured, not invented
+
+CPU% (delta of `proc_pid_rusage` CPU time), physical footprint, run duration, launch time,
+exit codes. When a metric cannot be sampled, the UI shows **unavailable**.
 
 ---
 
@@ -86,20 +131,40 @@ Design principles:
 - **No idle polling** — memory sampling runs only while a view displays it.
 - **Measured, not invented** — see Performance below for actual numbers on this machine.
 
-## Performance (measured on this M1 Pro)
+## Verified on this machine (Xcode 27.2 · Swift 6.4.2 · macOS 27.2 SDK)
 
-| Metric | Value |
+| Check | Result |
 |---|---|
-| App binary size | 1.3 MB |
-| CLI cold start + full scan of 207 GB directory | ~0.58 s |
-| Warm scan (same directory) | ~0.07–0.08 s |
-| Peak RSS during active scan | ~55 MB (transient; drops after completion) |
-| Idle CPU usage | zero (no polling loops; sampling only while visible) |
+| `swift build` (debug + release, `--arch arm64`) | ✅ clean, **zero warnings** |
+| `swift test` (real XCTest suite) | ✅ **33/33 pass** |
+| Native execution self-test (`NapoleonCLI --selftest-native`) | ✅ process created & pid verified → exit code 0 collected → stdout captured |
+| Wine / GPTK detection (this machine) | Detection runs and reports honestly: **no Wine or GPTK installed** → backends correctly report Unavailable |
+| Xbox GDK executable classification | ✅ real 120 MB GDK binary classified `windowsGDKConsole`, refused with full reasoning |
+| App launch/quit | ✅ `Napoleon.app` opens, scans, logs via OSLog, quits cleanly |
+| App bundle | ✅ thin ARM64, ad-hoc signed |
+| Runtime detection cost | ✅ runs exactly once per launch (coalesced) |
+| Game directory scan (207 GB) | ✅ sub-second, read-only |
 
 ## Known limitations
 
-- No `.xcodeproj` (Xcode not installed). Sources build identically with SwiftPM.
-- Settings window is the standard SwiftUI Settings scene.
-- App icon: none yet (works fine with the default).
-- The app is not sandboxed; it reads the game directory directly. If sandboxing is ever added,
-  security-scoped bookmarks must be introduced for directory access.
+- **Wine execution**: fully implemented but **unexercised on this machine** (no Wine installed).
+  Install Wine (e.g. `brew install --cask wine-stable`), then use Runtime Manager → Refresh.
+  The backend gates itself on a validated runtime and isolated prefix before any launch.
+- **GPTK/D3DMetal**: detection only, same gating. Apple's runtime is never downloaded.
+- No `.xcodeproj`; SwiftPM + `Scripts/build_app.sh` produce the signed `.app`.
+- The app is not sandboxed; it reads the game directory directly.
+- App icon: none yet.
+
+## Testing
+
+```sh
+swift test                              # 33 tests: PE/Mach-O parsing, compatibility
+                                        # verdicts, scanner (incl. .app bundles),
+                                        # native execution (real /bin/echo + /bin/sleep
+                                        # launches, stop, exit codes, metrics sampling),
+                                        # execution manager (duplicates, refusals),
+                                        # Wine detection honesty + console refusal,
+                                        # prefix root guards, launch history persistence
+swift run NapoleonCLI --selftest-native # end-to-end native launch verification
+swift run NapoleonCLI                   # hardware + runtime + library diagnostics
+```

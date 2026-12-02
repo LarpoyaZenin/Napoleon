@@ -138,10 +138,10 @@ struct GameCard: View {
 
     private var statusIcon: String {
         switch title.verdict.status {
-        case .supported: return "checkmark.seal"
+        case .supportedNative: return "checkmark.seal"
         case .rosettaRequired: return "shippingbox"
-        case .incompatibleConsole: return "xmark.octagon"
-        case .incompatibleWindows: return "exclamationmark.triangle"
+        case .windowsPCGame: return "exclamationmark.triangle"
+        case .windowsGDKConsole: return "xmark.octagon"
         case .dataOnly, .unknown: return "questionmark.circle"
         }
     }
