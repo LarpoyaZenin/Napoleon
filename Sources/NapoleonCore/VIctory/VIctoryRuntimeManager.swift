@@ -113,10 +113,14 @@ public actor VIctoryRuntimeManager {
         let version = await wineVersion(wine)
         if fm.isExecutableFile(atPath: wine.path) {
             let arch = RuntimeManager.binaryArchitecture(wine)
-            if let stamp, !stamp.isEmpty {
+            if let stamp, !stamp.isEmpty, let version {
                 components.append(.ok("Patched CrossOver Wine",
-                                      detail: "\(arch), \(version ?? "version query failed"), patch stamp present",
+                                      detail: "\(arch), \(version), patch stamp present",
                                       path: wine.path))
+            } else if let stamp, !stamp.isEmpty {
+                components.append(.invalid("Patched CrossOver Wine",
+                                           detail: "wine exists but `wine --version` failed — it cannot be trusted as runnable",
+                                           path: wine.path))
             } else {
                 components.append(.invalid("Patched CrossOver Wine",
                                            detail: "wine exists but the .victory-patches stamp is missing — rebuild with tools/macos/build-crossover-wine.sh",
@@ -218,33 +222,57 @@ public actor VIctoryRuntimeManager {
         return nil
     }
 
-    /// Runs `victory.exe <args>` under VIctory's Wine through the injected
-    /// probe (production: ShellRunner). Used for honest validation probes
-    /// (`config`) and title dry-runs (`run <exe>` without `--execute`).
-    public func runVictory(
+    /// Runs VIctory's official launcher (`tools/macos/victory.sh`) with the
+    /// given arguments and the VIctory repository as working directory — the
+    /// same interface VIctory itself uses (verified: `victory.sh run <exe>`
+    /// dry-validates a title). Used for title dry-runs (`run <exe>` without
+    /// `--execute`) and optional diagnostics such as `--version`. Readiness
+    /// does NOT rest on --version: it is decided by the validated filesystem
+    /// stack, and a real dry pass is performed before every launch. Output is
+    /// captured; the caller parses it.
+    public func runLauncher(
         _ arguments: [String],
-        prefixPath: String? = nil,
-        timeout: Double = 180
+        timeout: Double = 300
     ) async -> (code: Int32, output: String)? {
         guard let installation else { return nil }
-        let environment = VIctoryEnvironment.wineEnvironment(
-            installation: installation,
-            prefixPath: prefixPath ?? installation.winePrefixPath)
+        let environment = VIctoryEnvironment.wineEnvironment(installation: installation)
+        let script = URL(fileURLWithPath: installation.launcherScriptPath)
+        let root = URL(fileURLWithPath: installation.rootPath, isDirectory: true)
         if let hook = Self.victoryProbeHook {
-            return await hook(URL(fileURLWithPath: installation.winePath), environment)
+            return await hook(script, environment)
         }
         let result = await ShellRunner.run(
-            executable: URL(fileURLWithPath: installation.winePath),
-            arguments: [installation.victoryExePath] + arguments,
+            executable: URL(fileURLWithPath: "/bin/sh"),
+            arguments: [script.path] + arguments,
             environment: environment,
+            workingDirectory: root,
             timeout: timeout)
         return (result.exitCode, result.output)
     }
+
+    /// Former direct-wine probe, kept for compatibility with earlier call
+    /// sites: now delegates to the official launcher.
+    public func runVictory(
+        _ arguments: [String],
+        prefixPath: String? = nil,
+        timeout: Double = 300
+    ) async -> (code: Int32, output: String)? {
+        await runLauncher(arguments, timeout: timeout)
+    }
 }
 
-/// Builds the child-process environment for VIctory's Wine pipeline — the
-/// same environment `tools/macos/victory.sh` sets before `exec wine
-/// victory.exe`, so Napoleon reproduces VIctory's own launch contract.
+/// Builds the child-process environment for VIctory's launch pipeline.
+/// Napoleon invokes the OFFICIAL launcher (`tools/macos/victory.sh`), which
+/// sets its own contract itself (WINEDEBUG=-all, WINEDLLOVERRIDES forcing
+/// D3DMetal's D3D12/DXGI, ROSETTA_ADVERTISE_AVX=1, the DXC helper). So this
+/// environment provides only:
+///   - the user's current environment (inherited, never clobbered),
+///   - PATH prepended with VIctory's Wine bin dir,
+///   - WINEPREFIX (victory.sh honors a pre-set value; its default matches
+///     the validated prefix slot),
+///   - any explicit overrides (user VICTORY_* settings pass through last).
+/// Values are passed verbatim by Foundation Process — paths with spaces are
+/// safe; no shell interpolation ever happens on our side.
 public enum VIctoryEnvironment {
 
     public static func wineEnvironment(
@@ -260,19 +288,6 @@ public enum VIctoryEnvironment {
         environment["PATH"] = bin + ":" + existing
 
         environment["WINEPREFIX"] = prefixPath ?? installation.winePrefixPath
-        environment["WINEDEBUG"] = environment["WINEDEBUG"] ?? "-all"
-        // Force D3DMetal's D3D12/DXGI over Wine's own — what victory.sh does.
-        environment["WINEDLLOVERRIDES"] = "mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b"
-        // Rosetta must advertise AVX2: Xbox Series titles check for it.
-        environment["ROSETTA_ADVERTISE_AVX"] = "1"
-        // The DXC helper (performance only) when VIctory already built one.
-        if let dxc = installation.dxcHelperPath, !dxc.isEmpty {
-            if environment["VICTORY_HELPER_DXC"] == nil { environment["VICTORY_HELPER_DXC"] = dxc }
-            if let d3d = installation.d3dmetalPath {
-                environment["DXC_LIB"] = environment["DXC_LIB"]
-                    ?? URL(fileURLWithPath: d3d).appending(path: "Versions/A/Resources/libdxcompiler.dylib").path
-            }
-        }
 
         for (key, value) in overrides { environment[key] = value }
         return environment

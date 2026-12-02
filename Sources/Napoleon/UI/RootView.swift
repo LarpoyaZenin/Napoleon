@@ -18,7 +18,7 @@ enum SidebarItem: String, CaseIterable, Identifiable, Hashable {
 
     var icon: String {
         switch self {
-        case .dashboard: return "gauge.with.dots"
+        case .dashboard: return "speedometer"
         case .library: return "square.grid.2x2"
         case .execution: return "play.circle"
         case .runtimes: return "wrench.and.screwdriver"

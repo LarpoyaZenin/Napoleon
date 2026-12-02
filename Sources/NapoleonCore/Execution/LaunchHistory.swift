@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// One recorded launch session. Codable for persistence and export.
 public struct LaunchRecord: Codable, Identifiable, Sendable, Equatable {
@@ -51,6 +52,8 @@ public struct LaunchRecord: Codable, Identifiable, Sendable, Equatable {
             return "Stopped by user"
         case RunningGameState.crashed.rawValue:
             return "Crashed (code \(exitCode ?? -1))"
+        case RunningGameState.interrupted.rawValue:
+            return "Interrupted — Napoleon exited before this launch ended"
         case RunningGameState.failedToStart.rawValue:
             return "Failed to start"
         default:
@@ -83,6 +86,26 @@ public actor LaunchHistoryStore {
     public func all() -> [LaunchRecord] {
         loadIfNeeded()
         return records
+    }
+
+    /// Repairs records that still claim to be running after Napoleon was
+    /// quit or crashed. A launch with no live process can never be resumed, so
+    /// leaving it as "Running" in the UI would be a lie.
+    public func reconcileInterruptedLaunches() {
+        loadIfNeeded()
+        var changed = false
+        for index in records.indices {
+            guard records[index].state == RunningGameState.running.rawValue
+                    || records[index].state == RunningGameState.launching.rawValue else { continue }
+            let pid = records[index].pid
+            let alive = pid > 0 && kill(pid, 0) == 0
+            if !alive {
+                records[index].state = RunningGameState.interrupted.rawValue
+                records[index].terminationReason = "Napoleon was not running when this launch ended"
+                changed = true
+            }
+        }
+        if changed { persist() }
     }
 
     public func add(_ record: LaunchRecord) {

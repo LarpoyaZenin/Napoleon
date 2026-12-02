@@ -122,7 +122,7 @@ struct ExecutionView: View {
         switch record.state {
         case RunningGameState.running.rawValue, RunningGameState.launching.rawValue: return Theme.statusGreen
         case RunningGameState.exitedNormally.rawValue: return Theme.statusGreen
-        case RunningGameState.terminatedByUser.rawValue: return Theme.statusYellow
+        case RunningGameState.terminatedByUser.rawValue, RunningGameState.interrupted.rawValue: return Theme.statusYellow
         case RunningGameState.crashed.rawValue, RunningGameState.failedToStart.rawValue: return Theme.statusRed
         default: return Theme.statusGray
         }

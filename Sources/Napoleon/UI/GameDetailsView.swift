@@ -29,6 +29,10 @@ struct GameDetailsView: View {
                 selectedBackendID = readyBackends.first?.id
             }
         }
+        .onChange(of: readyBackends.map(\.id)) { _, ids in
+            if let selectedBackendID, ids.contains(selectedBackendID) { return }
+            selectedBackendID = ids.first
+        }
     }
 
     private var executable: DiscoveredFile? {
@@ -109,6 +113,22 @@ struct GameDetailsView: View {
 
     @State private var selectedBackendID: String?
 
+    /// Never hand SwiftUI a selection without a matching tag. The backend list
+    /// is populated asynchronously after the first body evaluation, so a raw
+    /// optional here logs an invalid-configuration fault and renders an empty
+    /// picker until something happens to update it.
+    private var backendSelection: Binding<String> {
+        Binding(
+            get: {
+                if let selectedBackendID,
+                   readyBackends.contains(where: { $0.id == selectedBackendID }) {
+                    return selectedBackendID
+                }
+                return readyBackends.first?.id ?? ""
+            },
+            set: { selectedBackendID = $0 })
+    }
+
     private var launchCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Launch")
@@ -121,7 +141,7 @@ struct GameDetailsView: View {
                     .foregroundStyle(Theme.statusYellow)
             } else {
                 HStack(spacing: 10) {
-                    Picker("Backend", selection: $selectedBackendID) {
+                    Picker("Backend", selection: backendSelection) {
                         ForEach(readyBackends) { backend in
                             Text(backend.name).tag(backend.id)
                         }

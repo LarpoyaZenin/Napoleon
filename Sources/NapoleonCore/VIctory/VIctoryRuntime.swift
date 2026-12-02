@@ -87,8 +87,15 @@ public enum VIctoryLaunchStage: String, Sendable {
     }
 }
 
-/// Maps VIctory's real stdout lines to launch stages. VIctory prints these
-/// from apps/victory/src/run.rs; the parser claims only what appears there.
+/// Maps VIctory's real stdout lines to launch stages. Markers verified
+/// against an actual run of `victory.exe run <exe>` on this machine:
+///   build Series 1.0.2.1 (b99f…) / masked stores … / mapped at 0x… /
+///   title 7952987A, storage … / console Xbox Series X /
+///   bound game_scarlett_master.exe: 92 hle, 423 host, 72 title, 0 missing /
+///   title exited with N / not executing (pass --execute…)
+/// Failures appear as `missing dlls …`, `Error: … startup archive …`,
+/// `Error: title main thread panicked`, or the AVX2 check. The parser
+/// claims only what appears there — nothing is invented.
 public enum VIctoryStageParser {
 
     public struct Report: Sendable, Equatable {
@@ -100,41 +107,63 @@ public enum VIctoryStageParser {
     /// Ordered failure evidence — evaluated before progress evidence so a
     /// failing run is always reported as failing.
     private static let failureEvidence: [(String, String)] = [
-        ("missing dlls", "The package is missing title DLLs (VIctory: \"missing dlls\")"),
-        ("Cannot find startup archive", "Startup archive missing or in a nested folder"),
-        ("Invalid RPF9", "Startup archive header is invalid"),
-        ("title main thread panicked", "The title's main thread panicked"),
-        ("AVX2", "CPU feature check failed (AVX2)"),
-        ("does not apply", "Configuration check failed"),
+        (#"^missing dlls\s+"#, "The package is missing title DLLs (VIctory: missing dlls)"),
+        (#"^Error: .*Cannot find startup archive"#, "Startup archive missing or in a nested folder"),
+        (#"^Error: .*Invalid RPF9"#, "Startup archive header is invalid"),
+        (#"^Error: .*does not support AVX2"#, "CPU feature check failed (AVX2)"),
+        (#"^Error: .*title main thread panicked"#, "The title's main thread panicked"),
     ]
+
+    /// True when any line of `text` (leading whitespace ignored) matches
+    /// `pattern`. Anchoring to a whole line is essential: VIctory's own
+    /// diagnostics are line-oriented, while a title path or a command-line
+    /// argument (for example `--console series-s`) can contain the same
+    /// words without being runtime evidence.
+    static func hasLine(_ text: String, matching pattern: String) -> Bool {
+        text.split(whereSeparator: \.isNewline).contains { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return trimmed.range(of: pattern, options: .regularExpression) != nil
+        }
+    }
+
+    /// Extracts the exit code from VIctory's `title exited with N` line.
+    static func exitedCode(in text: String) -> Int32? {
+        for line in text.split(whereSeparator: \.isNewline) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("title exited with ") else { continue }
+            let number = trimmed.dropFirst("title exited with ".count).prefix(while: \.isNumber)
+            return Int(number).map(Int32.init)
+        }
+        return nil
+    }
 
     public static func parse(stdoutTail: String) -> Report? {
         guard !stdoutTail.isEmpty else { return nil }
 
-        for (marker, message) in failureEvidence where stdoutTail.contains(marker) {
-            var exitCode: Int32?
-            if let range = stdoutTail.range(of: "title exited with "),
-               let code = Int(stdoutTail[range.upperBound...].prefix(while: { $0.isNumber })) {
-                exitCode = Int32(code)
-            }
-            return Report(stage: .failed, detail: message, exitCode: exitCode)
+        for (pattern, message) in failureEvidence
+        where hasLine(stdoutTail, matching: pattern) {
+            return Report(stage: .failed, detail: message, exitCode: exitedCode(in: stdoutTail))
         }
 
-        if let range = stdoutTail.range(of: "title exited with "),
-           let code = Int(stdoutTail[range.upperBound...].prefix(while: { $0.isNumber })) {
+        if let code = exitedCode(in: stdoutTail) {
             return Report(stage: .exited,
                           detail: "VIctory reported: title exited with \(code)",
-                          exitCode: Int32(code))
+                          exitCode: code)
         }
 
-        // Progress evidence, in VIctory's own output order.
-        if stdoutTail.contains("title          ") || stdoutTail.contains("console        ") {
+        // Progress evidence, in VIctory's own output order — the LAST stage
+        // reached wins, so check the latest first. Each pattern is a full,
+        // anchored line prefix taken from apps/victory/src/run.rs.
+        let bound = hasLine(stdoutTail, matching: #"^bound\s+\S+:\s+\d+\s+hle,\s+\d+\s+host,\s+\d+\s+title,\s+\d+\s+missing"#)
+            || hasLine(stdoutTail, matching: #"^console\s+Xbox\s+"#)
+            || hasLine(stdoutTail, matching: #"^title\s+[0-9A-Fa-f]+,\s+storage\s+"#)
+        if bound {
             return Report(stage: .importsBound, detail: "Console drives mounted, imports bound", exitCode: nil)
         }
-        if stdoutTail.contains("mapped at      ") {
+        if hasLine(stdoutTail, matching: #"^mapped at\s+0x[0-9a-fA-F]+"#) {
             return Report(stage: .imageMapped, detail: "Title image mapped into the host", exitCode: nil)
         }
-        if stdoutTail.contains("build          ") || stdoutTail.contains("masked stores  ") {
+        if hasLine(stdoutTail, matching: #"^(build\s+|masked stores\s+)"#) {
             return Report(stage: .executableRecognized,
                           detail: "Executable hashed and prepared (VIctory loader)", exitCode: nil)
         }

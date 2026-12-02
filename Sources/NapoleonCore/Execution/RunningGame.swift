@@ -8,6 +8,7 @@ public enum RunningGameState: String, Sendable {
     case exitedNormally
     case terminatedByUser
     case crashed
+    case interrupted
     case failedToStart
 
     public var label: String {
@@ -17,6 +18,7 @@ public enum RunningGameState: String, Sendable {
         case .exitedNormally: return "Exited"
         case .terminatedByUser: return "Stopped by user"
         case .crashed: return "Crashed"
+        case .interrupted: return "Interrupted"
         case .failedToStart: return "Failed to start"
         }
     }
@@ -154,13 +156,28 @@ public final class RunningGame: Identifiable, ObservableObject {
 
     /// Parses the captured output for backend-reported launch stages. Called
     /// from the monitor loop; enriches crash reasons with the runtime's own
-    /// failure message.
+    /// failure message. Once VIctory reports import binding (its last setup
+    /// step before spawning the title's main thread) and the process is
+    /// still alive, the stage honestly becomes "title running". Polling
+    /// stops once a terminal stage (exited/failed) is reported.
+    private var stageSettled = false
+
     func pollStage() {
-        guard stageTrackingEnabled, exitCode == nil || stageDescription == nil else { return }
-        let report = VIctoryStageParser.parse(stdoutTail: logTail(maxBytes: 16384))
-        guard let report, stageDescription != report.detail else { return }
-        stageDescription = "\(report.stage.label) — \(report.detail)"
-        if report.stage == .failed {
+        guard stageTrackingEnabled, !stageSettled else { return }
+        guard let report = VIctoryStageParser.parse(stdoutTail: logTail(maxBytes: 16384)) else { return }
+
+        var stage = report.stage
+        var detail = report.detail
+        if stage == .importsBound, exitCode == nil, isAlive {
+            stage = .titleRunning
+            detail = "Title main thread running (VIctory bound imports; process alive)"
+        }
+
+        let description = "\(stage.label) — \(detail)"
+        stageSettled = (stage == .exited || stage == .failed)
+        guard stageDescription != description else { return }
+        stageDescription = description
+        if stage == .failed {
             switch state {
             case .crashed, .exitedNormally, .terminatedByUser:
                 terminationReason = "\(report.detail) (exit code \(exitCode.map(String.init) ?? "—"))"

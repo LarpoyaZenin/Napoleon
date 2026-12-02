@@ -365,7 +365,10 @@ final class ExecutionManagerTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: sleepURL.path),
                           "/bin/sleep not available on this machine")
 
-        let manager = ExecutionManager()
+        let historyDir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("napoleon-execution-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: historyDir) }
+        let manager = ExecutionManager(historyDirectory: historyDir)
         let analysis = PEAnalyzer.analyzeFile(at: sleepURL)
         let file = DiscoveredFile(
             id: sleepURL.path, name: "sleep", relativePath: "sleep",
@@ -396,6 +399,12 @@ final class ExecutionManagerTests: XCTestCase {
         await manager.refreshRunning()
         XCTAssertTrue(manager.running.isEmpty)
         await manager.shutdownMonitor()
+
+        // The outcome must land on the same record that was persisted at
+        // launch. A mismatched session ID silently left rows "Running".
+        let persisted = await LaunchHistoryStore(directory: historyDir).all()
+        XCTAssertEqual(persisted.first?.id, first.id)
+        XCTAssertEqual(persisted.first?.state, RunningGameState.terminatedByUser.rawValue)
     }
 
     func testLaunchRefusesIncompatibleFile() async {
@@ -502,7 +511,7 @@ final class WineRuntimeTests: XCTestCase {
 
     func testPrefixValidationAndListing() async {
         let manager = WinePrefixManager.shared
-        let root = await manager.prefixRoot
+        let root = manager.prefixRoot
         // A directory without drive_c is not a valid prefix.
         let invalidPrefix = root.appendingPathComponent("does-not-exist-\(UUID().uuidString)")
         let valid = await manager.isValidPrefix(invalidPrefix)
@@ -558,6 +567,41 @@ final class LaunchHistoryTests: XCTestCase {
         let persisted = await reloaded.all()
         XCTAssertEqual(persisted.count, 1)
         XCTAssertEqual(persisted.first?.exitCode, 0)
+    }
+
+    func testInterruptedLaunchesAreReconciled() async {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("napoleon-history-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = LaunchHistoryStore(directory: dir)
+        let stale = LaunchRecord(
+            date: Date(), gameName: "Stale", executablePath: "/stale",
+            backendID: NativeMacBackend.backendID, backendName: "Native macOS",
+            runtimeDescription: "macOS native", arguments: [], workingDirectory: "/stale",
+            pid: Int32.max, launchDuration: 1, exitCode: nil, terminationReason: nil,
+            errorText: nil, state: RunningGameState.running.rawValue)
+        let finished = LaunchRecord(
+            date: Date(), gameName: "Finished", executablePath: "/done",
+            backendID: NativeMacBackend.backendID, backendName: "Native macOS",
+            runtimeDescription: "macOS native", arguments: [], workingDirectory: "/done",
+            pid: 2, launchDuration: 1, exitCode: 0, terminationReason: "Exited",
+            errorText: nil, state: RunningGameState.exitedNormally.rawValue)
+        await store.add(stale)
+        await store.add(finished)
+
+        await store.reconcileInterruptedLaunches()
+        let records = await store.all()
+        let reconciled = records.first { $0.gameName == "Stale" }
+        XCTAssertEqual(reconciled?.state, RunningGameState.interrupted.rawValue)
+        XCTAssertNotNil(reconciled?.terminationReason)
+        XCTAssertEqual(records.first { $0.gameName == "Finished" }?.state,
+                       RunningGameState.exitedNormally.rawValue)
+
+        // The repair must be persisted, not just held in memory.
+        let reloaded = LaunchHistoryStore(directory: dir)
+        let persisted = await reloaded.all()
+        XCTAssertEqual(persisted.first { $0.gameName == "Stale" }?.state,
+                       RunningGameState.interrupted.rawValue)
     }
 
     func testExportTextProducesReport() async {

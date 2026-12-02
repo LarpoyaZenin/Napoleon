@@ -45,6 +45,12 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>Napoleon reads the game folder you select to identify installed titles. It never modifies game files.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>Napoleon reads game folders on the Desktop to identify installed titles. It never modifies game files.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>Napoleon checks Download folders only while looking for an installed VIctory runtime.</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
 </dict>

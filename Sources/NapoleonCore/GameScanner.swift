@@ -41,12 +41,17 @@ public actor GameScanner {
         var files: [DiscoveredFile] = []
         var categoryCounts: [FileCategory: Int] = [:]
         var totalBytes: Int64 = 0
+        var rootEnumerationFailed = false
+        let rootPath = root.standardizedFileURL.path
 
         let enumerator = fm.enumerator(
             at: root,
             includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
             options: [],
             errorHandler: { url, error in
+                if url.standardizedFileURL.path == rootPath {
+                    rootEnumerationFailed = true
+                }
                 errors.append("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
                 return true // continue enumeration
             })
@@ -113,7 +118,7 @@ public actor GameScanner {
             totalBytes: totalBytes,
             categoryCounts: categoryCounts,
             errors: errors,
-            rootValid: true)
+            rootValid: !rootEnumerationFailed)
 
         await LogStore.shared.add(
             level: errors.isEmpty ? .info : .warning,

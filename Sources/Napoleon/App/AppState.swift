@@ -64,11 +64,14 @@ public final class AppState {
         return Self.defaultGameDirectory
     }
 
+    /// Owns the one-time startup work. It is deliberately an unstructured
+    /// task: SwiftUI cancels a `.task` when its view is replaced during window
+    /// restoration, and a cancelled bootstrap used to leave the app showing an
+    /// empty, invalid library forever.
+    private var bootstrapTask: Task<Void, Never>?
+
     public init() {
-        Task { @MainActor in
-            backends = execution.backendInfos()
-            await bootstrapRuntimes()
-        }
+        backends = execution.backendInfos()
     }
 
     private func bootstrapRuntimes() async {
@@ -85,13 +88,32 @@ public final class AppState {
     // MARK: Lifecycle
 
     public func bootstrap() async {
+        if let bootstrapTask {
+            await bootstrapTask.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performBootstrap()
+        }
+        bootstrapTask = task
+        await task.value
+    }
+
+    private func performBootstrap() async {
         refreshHardware()
         await refreshLogs()
         await bootstrapRuntimes()
         let scanOnLaunch = UserDefaults.standard.object(forKey: Self.scanOnLaunchKey) as? Bool ?? true
         if scanOnLaunch {
             await rescan()
+        } else {
+            await LogStore.shared.add(level: .info, category: "scanner",
+                                      message: "Launch scan disabled (scanOnLaunch = false)")
         }
+        let titles = titles.count
+        await LogStore.shared.add(level: .info, category: "app",
+                                  message: "Startup complete: \(titles) title(s), game directory \(gameDirectory.path), valid=\(isGameDirectoryValid)")
     }
 
     // MARK: Hardware (sampled only while a view displays it)

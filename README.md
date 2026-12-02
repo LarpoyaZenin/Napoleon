@@ -41,7 +41,7 @@ NapoleonCore/
 | **Native macOS** | Ready | Mach-O executables and `.app` bundles; verified process creation, pid tracking, stdout/stderr capture, exit codes, graceful stop (SIGINT→SIGTERM→SIGKILL), duplicate-launch prevention. |
 | **Wine** | Ready *if and only if* a Wine installation is detected, validated by actually executing `wine --version`, its runtime layout (bin/lib/share/wineserver) is complete, and Rosetta 2 is installed when the binary is x86-64 | Genuine Windows PC executables only. Xbox GDK console executables are refused at the compatibility layer **and** again at the backend. Isolated prefixes are created automatically under `Application Support/Napoleon/WinePrefixes/`. Detects the Whisky shared runtime at `~/Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine` plus Homebrew/CrossOver/app-bundle layouts and a user-configured path. **Verified on this machine** with Whisky Wine 7.7 (x86-64 under Rosetta): prefix creation and `wine64 cmd /c echo` succeed. |
 | **Game Porting Toolkit** | Ready *iff* a GPTK tree with its Wine binary is detected; D3DMetal availability is reported from detected component files | Path-based detection incl. Homebrew Cellar + a user-configurable root. Napoleon never downloads Apple's proprietary runtime. |
-| **VIctory — Xbox GDK (experimental)** | Ready *iff* the external VIctory project (github.com/halfwave50/VIctory-macOS, GPL-3.0) is installed and its whole stack validates: patched CrossOver Wine (`.victory-patches` stamp), D3DMetal.framework, built `victory.exe` (x86-64 PE), and Rosetta 2 | Console-marked GDK executables **only** (the mirror image of the Wine backend's gate). Napoleon spawns VIctory's own pipeline — `wine victory.exe run --execute <title>` — reproducing victory.sh's launch environment (WINEPREFIX, WINEDEBUG=-all, WINEDLLOVERRIDES forcing D3DMetal's D3D12, ROSETTA_ADVERTISE_AVX). The title is never run as an ordinary PE: victory.exe's loader maps and patches it in-process and runs it against VIctory's Xbox HLE modules. Before any launch Napoleon runs VIctory's own dry pass (`victory.exe run <exe>` without `--execute`) to hash the image, verify the startup archive and bind imports — refusing incomplete packages without starting the game. Launch stages are parsed from VIctory's real stdout (`build`, `mapped at`, `bound`, `title exited with`, `missing dlls`, panics); nothing is invented. Napoleon never builds, modifies, or installs anything inside the VIctory checkout. Stop kills the whole process tree and, when idle, `wine -k` ends the dedicated prefix. |
+| **VIctory — Xbox GDK (experimental)** | Ready *iff* the external VIctory project (github.com/halfwave50/VIctory-macOS, GPL-3.0) is installed and its whole stack validates: patched CrossOver Wine (`.victory-patches` stamp), D3DMetal.framework, built `victory.exe` at the path its own script resolves (x86-64 PE), a Wine prefix, and Rosetta 2 | Console-marked GDK executables **only** (the mirror image of the Wine backend's gate). Napoleon invokes VIctory's **official** launcher — `sh tools/macos/victory.sh run --execute <title>` — rather than reimplementing its Wine environment. The title is never run as an ordinary PE: victory.exe's loader maps and patches it in-process and runs it against VIctory's Xbox HLE modules. Before any launch Napoleon runs VIctory's own dry pass (`victory.sh run <exe>` without `--execute`) to hash the image, verify the startup archive and bind imports — refusing incomplete packages without starting the game. Launch stages are parsed from VIctory's real stdout (`build`, `mapped at`, `bound`, `title exited with`, `missing dlls`, panics); nothing is invented. Napoleon never edits or installs VIctory; the official script performs VIctory's own incremental cargo build check. Stop kills the whole process tree and, when idle, `wine -k` ends the dedicated prefix. |
 
 ### Launch lifecycle
 
@@ -112,11 +112,15 @@ zsh Scripts/build_app.sh              # build + assemble + sign build/Napoleon.a
 open build/Napoleon.app               # run the app
 ```
 
+On first launch macOS asks for access to your Documents folder (the default game directory).
+Choose **Allow**. If access is denied, the Dashboard reports the folder as invalid and links
+directly to Privacy & Security → Files and Folders instead of silently showing an empty library.
+
 ### Other targets
 
 ```sh
 swift run NapoleonCLI                 # headless diagnostics (hardware + full scan report)
-swift run NapoleonTests               # test suite (16 tests)
+swift test               # test suite (65 tests)
 swift build                           # debug build
 ```
 
@@ -158,7 +162,7 @@ Design principles:
 | Check | Result |
 |---|---|
 | `swift build` (debug + release, `--arch arm64`) | ✅ clean, **zero warnings** |
-| `swift test` (real XCTest suite) | ✅ **33/33 pass** |
+| `swift test` (real XCTest suite) | ✅ **65/65 pass** |
 | Native execution self-test (`NapoleonCLI --selftest-native`) | ✅ process created & pid verified → exit code 0 collected → stdout captured |
 | Wine / GPTK detection (this machine) | Detection runs and reports honestly: no GPTK installed → GPTK backend correctly Unavailable; **Whisky Wine 7.7 detected, validated and exercised** (real prefix creation, real `cmd /c echo` launch, output captured) |
 | Xbox GDK executable classification | ✅ real 120 MB GDK binary classified `windowsGDKConsole`, refused with full reasoning |
@@ -179,7 +183,7 @@ Design principles:
 ## Testing
 
 ```sh
-swift test                              # 33 tests: PE/Mach-O parsing, compatibility
+swift test                              # 65 tests: PE/Mach-O parsing, compatibility
                                         # verdicts, scanner (incl. .app bundles),
                                         # native execution (real /bin/echo + /bin/sleep
                                         # launches, stop, exit codes, metrics sampling),

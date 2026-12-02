@@ -163,6 +163,17 @@ struct DashboardView: View {
                         .font(.caption)
                         .foregroundStyle(Theme.statusYellow)
                 }
+                if report?.rootValid == false,
+                   errors.contains(where: { $0.localizedCaseInsensitiveContains("permission") }) {
+                    HStack(spacing: 10) {
+                        Text("macOS blocked access to this folder. Grant Napoleon access in System Settings, then rescan.")
+                            .font(.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        Link("Open Privacy Settings",
+                             destination: URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
+                            .font(.caption.weight(.medium))
+                    }
+                }
             }
         }
         .padding(20)

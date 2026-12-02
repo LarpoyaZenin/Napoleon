@@ -56,7 +56,7 @@ public final class XboxGDKBackend: LaunchBackend {
             installation.isRunnable
                 ? "Validated: \(installation.wineVersion ?? "Wine") + D3DMetal + victory.exe, patched Wine stamp present."
                 : "Not runnable — missing: \(installation.missingSummary).",
-            "Xbox GDK titles run through VIctory's own loader/HLE host (victory.exe) under VIctory's patched CrossOver Wine with D3DMetal. Napoleon spawns VIctory's pipeline; it does not modify it.",
+            "Xbox GDK titles run through VIctory's own loader/HLE host (victory.exe) under VIctory's patched CrossOver Wine with D3DMetal, launched via VIctory's official tools/macos/victory.sh. Napoleon does not modify VIctory.",
             "Experimental: presented frames have been demonstrated upstream, with known initialization crashes (victory-image, dbghelp.dll). Napoleon reports VIctory's real output stages and never claims compatibility it has not seen.",
         ]
         notes.append("Checkout: \(installation.rootPath)")
@@ -158,7 +158,7 @@ public final class XboxGDKBackend: LaunchBackend {
             runtimeDescription: "VIctory loader/HLE via \(installation.wineVersion ?? "CrossOver Wine") · D3DMetal · prefix \(prefixURL.lastPathComponent)")
         game.enableStageTracking()
 
-        // Spawn VIctory's pipeline: wine victory.exe run --execute <exe>
+        // Spawn VIctory's official launcher: run --execute <exe>
         // [-- <title args>]. Working directory preserved; stdout/stderr
         // captured into the session's log files by RunningGame.
         try Self.spawn(
@@ -172,9 +172,14 @@ public final class XboxGDKBackend: LaunchBackend {
         return game
     }
 
-    /// Creates and starts the wine process with VIctory's launch environment
-    /// (same contract as tools/macos/victory.sh, minus the cargo build step —
-    /// Napoleon refuses to build; it requires victory.exe to already exist).
+    /// Spawns VIctory through its OFFICIAL launcher:
+    ///   /bin/sh <root>/tools/macos/victory.sh run --execute <exe> [-- <args>]
+    /// with the VIctory repository as the working directory (the script cds
+    /// to its root itself; Napoleon sets it explicitly too). The script
+    /// execs VIctory's Wine, so the tracked pid becomes the Wine process.
+    /// The script's incremental cargo check is a no-op for an up-to-date
+    /// build (verified on this machine); Napoleon never builds — victory.exe
+    /// must already exist, which validation guarantees.
     @MainActor
     private static func spawn(game: RunningGame, installation: VIctoryInstallation,
                               request: LaunchRequest) throws {
@@ -182,16 +187,16 @@ public final class XboxGDKBackend: LaunchBackend {
             installation: installation,
             overrides: request.environment.filter { $0.key != "NAPOLEON_VICTORY_DRYRUN" })
 
-        var arguments: [String] = [installation.victoryExePath, "run", "--execute", request.file.url.path]
+        var arguments: [String] = ["run", "--execute", request.file.url.path]
         if !request.arguments.isEmpty {
             arguments.append("--")
             arguments.append(contentsOf: request.arguments)
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: installation.winePath)
-        process.arguments = arguments
-        process.currentDirectoryURL = request.workingDirectory
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [installation.launcherScriptPath] + arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: installation.rootPath, isDirectory: true)
         process.environment = environment
 
         // Attach log redirection BEFORE spawning (same contract as the

@@ -13,16 +13,20 @@ public final class ExecutionManager: ObservableObject {
 
     @Published public private(set) var running: [RunningGame] = []
 
-    private let historyStore = LaunchHistoryStore()
+    private let historyStore: LaunchHistoryStore
     private let monitor = ProcessMonitor.shared
     private var monitorTask: Task<Void, Never>?
     private let logsDirectory: URL
 
-    public init() {
+    /// - Parameter historyDirectory: override used by tests so launch records
+    ///   never leak into the user's real Application Support history.
+    public init(historyDirectory: URL? = nil) {
+        historyStore = LaunchHistoryStore(directory: historyDirectory)
         backends = [NativeMacBackend(), WineBackend(), GamePortingToolkitBackend(), XboxGDKBackend()]
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "Napoleon/Logs", directoryHint: .isDirectory)
         logsDirectory = base ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Napoleon/Logs")
         Task { @MainActor in
+            await historyStore.reconcileInterruptedLaunches()
             history = await historyStore.all()
             for backend in backends { await backend.refresh() }
         }
@@ -86,6 +90,9 @@ public final class ExecutionManager: ObservableObject {
         do {
             let game = try await backend.launch(request)
             running.append(game)
+            // The history row's identity must be the RunningGame's identity,
+            // because the monitor later finishes the record by session ID.
+            record.id = game.id
             record.pid = game.pid
             record.runtimeDescription = game.runtimeDescription
             record.state = RunningGameState.running.rawValue
