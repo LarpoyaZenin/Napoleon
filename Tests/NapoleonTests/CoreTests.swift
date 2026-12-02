@@ -108,6 +108,7 @@ final class CompatibilityServiceTests: XCTestCase {
         XCTAssertEqual(verdict.status, .rosettaRequired)
     }
 
+    @MainActor
     func testXboxConsolePEIsRefused() {
         let analysis = PEAnalysis(
             format: .peX64,
@@ -119,8 +120,11 @@ final class CompatibilityServiceTests: XCTestCase {
         XCTAssertEqual(verdict.status, .windowsGDKConsole)
         XCTAssertTrue(verdict.headline.contains("Xbox"))
         XCTAssertTrue(verdict.details.contains { $0.contains("console") })
-        // Console titles must have NO candidate backends — never launchable.
-        XCTAssertTrue(verdict.candidateBackendIDs.isEmpty)
+        // The only candidate is the experimental VIctory backend — never the
+        // ordinary Wine/GPTK backends. Launchability still requires a ready,
+        // fully validated VIctory runtime (isLaunchable checks .ready).
+        XCTAssertEqual(verdict.candidateBackendIDs, [XboxGDKBackend.backendID])
+        XCTAssertFalse(CompatibilityService.isLaunchable(verdict, backends: []))
     }
 
     func testPlainWindowsPEClassifiesAsPCGame() {

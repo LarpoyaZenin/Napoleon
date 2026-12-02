@@ -7,6 +7,14 @@ public actor WinePrefixManager {
     public nonisolated static let shared = WinePrefixManager()
     public nonisolated static let prefixRootKey = "napoleon.prefixRoot"
 
+    /// Prefixes currently being initialized — prevents duplicate concurrent
+    /// `wineboot` runs against the same prefix.
+    private var initializing: Set<String> = []
+
+    /// Injectable boot runner (tests stub this; production runs wineboot).
+    nonisolated(unsafe) static var bootRunnerHook:
+        (@Sendable (URL, [String: String]) async -> ShellResult)?
+
     public init() {}
 
     /// Nonisolated: depends only on UserDefaults, safe to read from anywhere.
@@ -15,7 +23,7 @@ public actor WinePrefixManager {
             return URL(filePath: raw, directoryHint: .isDirectory)
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            ?? URL(filePath: NSHomeDirectory()).appending(path: "Library/Application Support")
         return base.appending(path: "Napoleon/WinePrefixes", directoryHint: .isDirectory)
     }
 
@@ -35,41 +43,72 @@ public actor WinePrefixManager {
         }
         return entries
             .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false }
-            .filter { fm.fileExists(atPath: $0.appendingPathComponent("drive_c").path) }
+            .filter { fm.fileExists(atPath: $0.appending(path: "drive_c").path) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     /// A prefix is valid when it contains the Windows drive mapping.
     public func isValidPrefix(_ url: URL) -> Bool {
         var isDirectory: ObjCBool = false
-        let exists = FileManager.default.fileExists(atPath: url.appendingPathComponent("drive_c").path,
+        let exists = FileManager.default.fileExists(atPath: url.appending(path: "drive_c").path,
                                                     isDirectory: &isDirectory)
         return exists && isDirectory.boolValue
     }
 
-    /// Creates a fresh prefix at the given path using `wine wineboot --init`.
+    /// Stronger initialization check: drive_c plus the configuration
+    /// registries written at the end of a successful wineboot.
+    public func isFullyInitialized(_ url: URL) -> Bool {
+        guard isValidPrefix(url) else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: url.appending(path: "system.reg").path)
+            && fm.fileExists(atPath: url.appending(path: "user.reg").path)
+    }
+
+    /// Creates a fresh prefix at the given path using `wineboot --init`.
     /// Only paths inside Napoleon's prefix root are accepted.
-    public func createPrefix(at url: URL, using wineBinary: URL) async throws {
+    /// The wine runtime environment is built centrally (RuntimeEnvironment).
+    public func createPrefix(at url: URL, using wineBinary: URL,
+                             installation: WineInstallation? = nil) async throws {
         let root = prefixRoot.standardizedFileURL.path
         let target = url.standardizedFileURL.path
         guard target.hasPrefix(root + "/") || target == root else {
             throw LaunchError.prefixInvalid("\(target) is outside the managed prefix root (\(root))")
         }
-        guard !isValidPrefix(url) else { return } // already initialized
+        guard !initializing.contains(target) else {
+            throw LaunchError.prefixInvalid("Initialization is already in progress for \(url.lastPathComponent)")
+        }
+        if isFullyInitialized(url) { return } // already initialized
 
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        initializing.insert(target)
+        defer { initializing.remove(target) }
+
+        if !isValidPrefix(url) {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+
+        let environment = RuntimeEnvironment.wineEnvironment(
+            installation: installation,
+            wineBinaryPath: wineBinary.path,
+            prefixPath: url.path)
         await LogStore.shared.add(level: .info, category: "prefix",
                                   message: "Initializing Wine prefix at \(url.path)")
-        let result = await ShellRunner.run(
-            executable: wineBinary,
-            arguments: ["wineboot", "--init"],
-            environment: ["WINEPREFIX": url.path],
-            timeout: 180)
-        guard isValidPrefix(url) else {
-            let detail = result.output.isEmpty ? "wineboot produced no output" : result.output.suffix(400)
+
+        let result: ShellResult
+        if let hook = Self.bootRunnerHook {
+            result = await hook(wineBinary, environment)
+        } else {
+            result = await ShellRunner.run(
+                executable: wineBinary,
+                arguments: ["wineboot", "--init"],
+                environment: environment,
+                timeout: 300)
+        }
+
+        guard isFullyInitialized(url) else {
+            let detail = result.output.isEmpty ? "wineboot produced no output" : String(result.output.suffix(400))
             await LogStore.shared.add(level: .error, category: "prefix",
-                                      message: "Prefix creation failed at \(url.path)")
-            throw LaunchError.prefixInvalid(String(detail))
+                                      message: "Prefix initialization failed at \(url.path): \(detail)")
+            throw LaunchError.prefixInvalid(detail)
         }
         await LogStore.shared.add(level: .info, category: "prefix",
                                   message: "Wine prefix ready at \(url.path)")
@@ -83,6 +122,9 @@ public actor WinePrefixManager {
         let target = url.standardizedFileURL.path
         guard target.hasPrefix(root + "/") else {
             throw LaunchError.prefixInvalid("\(target) is outside the managed prefix root")
+        }
+        guard !initializing.contains(target) else {
+            throw LaunchError.prefixInvalid("Initialization is in progress for \(url.lastPathComponent); it cannot be deleted now")
         }
         try FileManager.default.removeItem(at: url)
         await LogStore.shared.add(level: .warning, category: "prefix",

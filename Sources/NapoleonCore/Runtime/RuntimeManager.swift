@@ -1,12 +1,35 @@
 import Foundation
 import Darwin
 
+/// Layout of a Wine runtime installation directory (bin/lib/share + wineserver).
+public struct WineRuntimeLayout: Sendable, Equatable {
+    public let rootPath: String
+    public let binFound: Bool
+    public let libFound: Bool
+    public let shareFound: Bool
+    public let wineserverFound: Bool
+
+    public var isComplete: Bool {
+        binFound && libFound && shareFound && wineserverFound
+    }
+
+    public var missingDescription: String {
+        var missing: [String] = []
+        if !binFound { missing.append("bin/") }
+        if !libFound { missing.append("lib/") }
+        if !shareFound { missing.append("share/") }
+        if !wineserverFound { missing.append("wineserver") }
+        return missing.joined(separator: ", ")
+    }
+}
+
 /// Describes one detected Wine installation.
 public struct WineInstallation: Identifiable, Sendable, Equatable {
     public enum Kind: String, Sendable {
         case homebrew
         case crossover
         case whisky
+        case whiskyRuntime
         case gamePortingToolkit
         case custom
 
@@ -15,8 +38,21 @@ public struct WineInstallation: Identifiable, Sendable, Equatable {
             case .homebrew: return "Wine (Homebrew)"
             case .crossover: return "CrossOver Wine"
             case .whisky: return "Whisky Wine"
+            case .whiskyRuntime: return "Whisky runtime"
             case .gamePortingToolkit: return "Game Porting Toolkit Wine"
             case .custom: return "Wine (custom path)"
+            }
+        }
+
+        /// Canonical provider name shown in the Runtime Manager.
+        public var provider: String {
+            switch self {
+            case .homebrew: return "Homebrew"
+            case .crossover: return "CrossOver"
+            case .whisky: return "Whisky"
+            case .whiskyRuntime: return "Whisky"
+            case .gamePortingToolkit: return "Apple GPTK"
+            case .custom: return "Custom"
             }
         }
     }
@@ -28,14 +64,45 @@ public struct WineInstallation: Identifiable, Sendable, Equatable {
     /// Detected CPU architecture of the wine binary itself.
     public let architecture: String
     public let kind: Kind
-    /// True after a successful `wine --version` query.
+    /// True after a successful `wine --version` query (actual execution).
     public let validated: Bool
+    /// True when the binary is x86-64 and the host is Apple Silicon — such a
+    /// runtime requires Rosetta 2 to execute.
+    public let rosettaRequired: Bool
+    /// Supporting runtime layout (bin/lib/share/wineserver), when detected.
+    public let runtimeLayout: WineRuntimeLayout?
+    /// Diagnostic from a failed validation (stderr tail / reason).
+    public let validationNote: String?
 
     public var description: String {
         var text = name
         if let version { text += " \(version)" }
         text += " · \(architecture)"
         return text
+    }
+
+    /// Honest, stage-by-stage validation summary.
+    public var validationSummary: String {
+        if let version, validated {
+            var text = "Validated: executed successfully (\(version)), \(architecture)"
+            if rosettaRequired { text += RosettaDetector.isRosettaAvailable() ? " · runs under Rosetta 2" : " · Rosetta 2 REQUIRED but NOT installed" }
+            if let runtimeLayout {
+                text += runtimeLayout.isComplete ? " · complete runtime layout" : " · INCOMPLETE layout (missing \(runtimeLayout.missingDescription))"
+            }
+            return text
+        }
+        if let note = validationNote, !note.isEmpty {
+            return "Validation failed: \(note)"
+        }
+        return "Binary found but not validated (version query failed)"
+    }
+
+    /// Whether this installation can actually run games on this machine.
+    public var isRunnable: Bool {
+        guard validated else { return false }
+        if rosettaRequired && !RosettaDetector.isRosettaAvailable() { return false }
+        if let runtimeLayout, !runtimeLayout.isComplete { return false }
+        return true
     }
 }
 
@@ -68,6 +135,10 @@ public actor RuntimeManager {
     private var detecting = false
     private var hasDetected = false
 
+    /// Injectable version-query hook (tests stub this; production uses
+    /// ShellRunner). Returns nil when the query fails.
+    nonisolated(unsafe) static var versionQueryHook: (@Sendable (URL) async -> String?)?
+
     public init() {}
 
     // MARK: Detection
@@ -81,7 +152,10 @@ public actor RuntimeManager {
         defer { detecting = false; hasDetected = true }
 
         rosettaAvailable = RosettaDetector.isRosettaAvailable()
-        wines = await detectWineInstallations()
+        let customPath = UserDefaults.standard.string(forKey: Self.winePathKey)
+        wines = await Self.detectWineInstallations(home: FileManager.default.homeDirectoryForCurrentUser,
+                                                   customPath: customPath,
+                                                   versionQuery: Self.currentVersionQuery)
         gptk = await detectGPTK()
         await LogStore.shared.add(
             level: .info,
@@ -89,10 +163,38 @@ public actor RuntimeManager {
             message: "Runtime detection: \(wines.count) Wine installation(s), GPTK \(gptk?.wineBinaryPath != nil ? "found" : "not found"), Rosetta \(rosettaAvailable ? "available" : "unavailable")")
     }
 
-    private func detectWineInstallations() async -> [WineInstallation] {
-        var found: [WineInstallation] = []
-        let fm = FileManager.default
-        var candidates: [(path: String, kind: WineInstallation.Kind, name: String)] = [
+    static var currentVersionQuery: @Sendable (URL) async -> String? {
+        versionQueryHook ?? { url in
+            let result = await ShellRunner.run(executable: url, arguments: ["--version"], timeout: 15)
+            guard result.exitCode == 0 else { return nil }
+            return result.output.split(separator: "\n").first.map(String.init)
+                .flatMap { $0.isEmpty ? nil : $0 }
+        }
+    }
+
+    // MARK: Candidate discovery (testable, home-resolved, no hardcoded users)
+
+    /// All candidate Wine binary paths, including the Whisky runtime under the
+    /// user's Application Support and any user-configured custom path.
+    /// Candidates are returned in priority order (custom first).
+    static func wineCandidates(home: URL, customPath: String?) -> [(path: String, kind: WineInstallation.Kind, name: String)] {
+        let appSupport = home.appending(path: "Library/Application Support", directoryHint: .isDirectory).path
+        var candidates: [(path: String, kind: WineInstallation.Kind, name: String)] = []
+
+        // User-configured custom path takes precedence when it exists.
+        if let customPath, !customPath.isEmpty {
+            candidates.append((customPath, .custom, "Custom Wine"))
+        }
+
+        // Whisky's shared runtime (lives OUTSIDE Whisky.app — do not assume
+        // the runtime is inside the application bundle).
+        let whiskyRuntime = appSupport + "/com.isaacmarovitz.Whisky/Libraries/Wine"
+        candidates.append(contentsOf: [
+            (whiskyRuntime + "/bin/wine64", .whiskyRuntime, "Whisky runtime"),
+            (whiskyRuntime + "/bin/wine", .whiskyRuntime, "Whisky runtime"),
+        ])
+
+        candidates.append(contentsOf: [
             ("/opt/homebrew/bin/wine", .homebrew, "Wine"),
             ("/usr/local/bin/wine", .homebrew, "Wine"),
             ("/opt/homebrew/opt/wine-stable/bin/wine", .homebrew, "Wine Stable"),
@@ -102,40 +204,116 @@ public actor RuntimeManager {
             ("/Applications/Whisky.app/Contents/Resources/WineBin/wine", .whisky, "Whisky"),
             ("/Applications/Whisky.app/Contents/Resources/Libraries/wine", .whisky, "Whisky"),
             ("/Applications/Wine.app/Contents/MacOS/wine", .homebrew, "Wine.app"),
-        ]
-
-        // User-configured custom path takes precedence when it exists.
-        if let customPath = UserDefaults.standard.string(forKey: Self.winePathKey),
-           !customPath.isEmpty, fm.isExecutableFile(atPath: customPath) {
-            candidates.insert((customPath, .custom, "Custom Wine"), at: 0)
-        }
-
-        for candidate in candidates where fm.isExecutableFile(atPath: candidate.path) {
-            // Avoid duplicates when the same binary is reachable via two paths.
-            if found.contains(where: { $0.binaryPath == candidate.path }) { continue }
-            let binaryURL = URL(fileURLWithPath: candidate.path)
-            let version = await queryWineVersion(binaryURL)
-            let arch = Self.binaryArchitecture(binaryURL)
-            found.append(WineInstallation(
-                id: candidate.path,
-                name: candidate.name,
-                binaryPath: candidate.path,
-                version: version,
-                architecture: arch,
-                kind: candidate.kind,
-                validated: version != nil))
-        }
-        return found
+        ])
+        return candidates
     }
 
-    private func queryWineVersion(_ binary: URL) async -> String? {
-        let result = await ShellRunner.run(
-            executable: binary,
-            arguments: ["--version"],
-            timeout: 15)
-        guard result.exitCode == 0 else { return nil }
-        let text = result.output.split(separator: "\n").first.map(String.init)
-        return text.flatMap { $0.isEmpty ? nil : $0 }
+    /// Inspects one candidate path into a full WineInstallation. Deduplication
+    /// is the caller's job (by resolved path).
+    static func inspectInstallation(
+        _ candidate: (path: String, kind: WineInstallation.Kind, name: String),
+        rosettaAvailable: Bool,
+        versionQuery: @escaping @Sendable (URL) async -> String?
+    ) async -> WineInstallation {
+        let fm = FileManager.default
+        let binaryURL = URL(fileURLWithPath: candidate.path)
+        let exists = fm.fileExists(atPath: candidate.path)
+        let executable = exists && fm.isExecutableFile(atPath: candidate.path)
+
+        var version: String?
+        var note: String?
+        if executable {
+            let result = await Self.versionQueryResult(binaryURL, using: versionQuery)
+            version = result.version
+            note = result.note
+        } else {
+            note = exists ? "File exists but is not executable" : "Binary not found at this path"
+        }
+
+        let arch = Self.binaryArchitecture(binaryURL)
+        let layout = Self.detectRuntimeLayout(for: binaryURL)
+        let hostIsSilicon = Self.hostIsAppleSilicon
+        let rosettaRequired = arch.contains("x86-64") && hostIsSilicon
+
+        return WineInstallation(
+            id: candidate.path,
+            name: candidate.name,
+            binaryPath: candidate.path,
+            version: version,
+            architecture: arch,
+            kind: candidate.kind,
+            validated: version != nil && (!rosettaRequired || rosettaAvailable),
+            rosettaRequired: rosettaRequired,
+            runtimeLayout: layout,
+            validationNote: note)
+    }
+
+    static func versionQueryResult(
+        _ binary: URL,
+        using versionQuery: @escaping @Sendable (URL) async -> String?
+    ) async -> (version: String?, note: String?) {
+        let version = await versionQuery(binary)
+        if let version, !version.isEmpty {
+            return (version, nil)
+        }
+        // Produce an honest diagnostic for the failure.
+        if RosettaDetector.isRosettaAvailable() == false, Self.binaryArchitecture(binary).contains("x86-64"), Self.hostIsAppleSilicon {
+            return (nil, "x86-64 runtime requires Rosetta 2, which is not installed (or not yet downloaded)")
+        }
+        return (nil, "`wine --version` exited non-zero or produced no output")
+    }
+
+    /// Detects the supporting runtime directories (bin/lib/share/wineserver)
+    /// around a wine binary. The root is the binary's grandparent
+    /// (…/Libraries/Wine/bin/wine64 → …/Libraries/Wine).
+    static func detectRuntimeLayout(for binaryURL: URL) -> WineRuntimeLayout? {
+        let binDir = binaryURL.deletingLastPathComponent()
+        guard binDir.lastPathComponent == "bin" else { return nil }
+        let root = binDir.deletingLastPathComponent()
+        let fm = FileManager.default
+        let layout = WineRuntimeLayout(
+            rootPath: root.path,
+            binFound: fm.fileExists(atPath: binDir.path),
+            libFound: fm.fileExists(atPath: root.appending(path: "lib", directoryHint: .isDirectory).path),
+            shareFound: fm.fileExists(atPath: root.appending(path: "share", directoryHint: .isDirectory).path),
+            wineserverFound: fm.isExecutableFile(atPath: binDir.appending(path: "wineserver").path))
+        // Only report a layout for real runtime trees.
+        return (layout.binFound || layout.libFound) ? layout : nil
+    }
+
+    /// Host architecture detection (true on Apple Silicon).
+    nonisolated static var hostIsAppleSilicon: Bool {
+        var sysinfo = utsname()
+        guard uname(&sysinfo) == 0 else { return false }
+        let machine = withUnsafeBytes(of: &sysinfo.machine) { raw -> String in
+            let data = Data(raw.prefix(while: { $0 != 0 }))
+            return String(decoding: data, as: UTF8.self)
+        }
+        return machine == "arm64"
+    }
+
+    /// Full detection over the candidate list with deduplication.
+    static func detectWineInstallations(
+        home: URL,
+        customPath: String?,
+        versionQuery: @escaping @Sendable (URL) async -> String?
+    ) async -> [WineInstallation] {
+        let fm = FileManager.default
+        let rosetta = RosettaDetector.isRosettaAvailable()
+        var found: [WineInstallation] = []
+        var seenPaths = Set<String>()
+
+        for candidate in wineCandidates(home: home, customPath: customPath) {
+            guard fm.isExecutableFile(atPath: candidate.path) else { continue }
+            // Deduplicate by the true on-disk target, so a runtime offering
+            // both wine64 and a wine symlink yields one installation.
+            let standardized = URL(fileURLWithPath: candidate.path).resolvingSymlinksInPath().path
+            guard seenPaths.insert(standardized).inserted else { continue }
+            let installation = await inspectInstallation(
+                candidate, rosettaAvailable: rosetta, versionQuery: versionQuery)
+            found.append(installation)
+        }
+        return found
     }
 
     /// Reads the wine binary's Mach-O header to report its real architecture.
@@ -211,17 +389,21 @@ public actor RuntimeManager {
             d3dmetalPaths: [])
     }
 
+    private func queryWineVersion(_ binary: URL) async -> String? {
+        await Self.currentVersionQuery(binary)
+    }
+
     // MARK: Selection
 
     /// The Wine installation used by default: user's chosen path if valid,
-    /// otherwise the first validated installation.
+    /// otherwise the first runnable installation.
     public func preferredWine() async -> WineInstallation? {
         if let chosen = UserDefaults.standard.string(forKey: Self.winePathKey),
            !chosen.isEmpty,
-           let match = wines.first(where: { $0.binaryPath == chosen && $0.validated }) {
-            return match
+           let match = wines.first(where: { $0.binaryPath == chosen }) {
+            return match.isRunnable ? match : nil
         }
-        return wines.first(where: { $0.validated })
+        return wines.first(where: { $0.isRunnable })
     }
 
     public func wine(byPath path: String) -> WineInstallation? {

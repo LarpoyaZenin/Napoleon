@@ -13,6 +13,7 @@ public enum CompatibilityService {
     private static let nativeBackendID = NativeMacBackend.backendID
     private static let wineBackendID = WineBackend.backendID
     private static let gptkBackendID = GamePortingToolkitBackend.backendID
+    private static let victoryBackendID = XboxGDKBackend.backendID
 
     // MARK: Per-executable verdicts
 
@@ -97,20 +98,18 @@ public enum CompatibilityService {
                 "\(file.name) is a \(machineText) Windows PE built with the Microsoft GDK for Xbox Series X|S.",
                 "It references Xbox-console-only system libraries: \(consoleEvidence.prefix(4).joined(separator: ", ")).",
                 "These libraries exist only inside the Xbox console operating system; the accompanying .xvd images ship with the title for that environment.",
+                "This is not an ordinary Windows PC executable: standard Wine and Windows compatibility layers implement the Windows API, not the Xbox console OS — sending it to an ordinary Wine runtime would crash or mislead.",
+                "Experimental path: the external VIctory project (halfwave50/VIctory-macOS, GPL-3.0) implements an Xbox console compatibility layer — a custom loader and HLE modules under a patched CrossOver Wine with D3DMetal. Napoleon can execute this title through VIctory only when that stack is installed, detected, and fully validated on this machine; until then the title stays refused.",
+                "Napoleon will not modify, decrypt, or circumvent any game files.",
             ]
             if !analysis.imports.isEmpty {
                 details.append("Imported system libraries: \(analysis.imports.prefix(8).joined(separator: ", ")).")
             }
-            details += [
-                "This is not an ordinary Windows PC executable: Wine and Windows compatibility layers implement the Windows API, not the Xbox console OS.",
-                "There is no legitimate, documented way for Napoleon to execute an Xbox GDK console title on Apple Silicon macOS.",
-                "Napoleon will not attempt to launch this title and will not modify, decrypt, or circumvent any game files.",
-            ]
             return CompatibilityVerdict(
                 status: .windowsGDKConsole,
-                headline: "Xbox Series X|S console build — cannot run on macOS",
+                headline: "Xbox Series X|S console build — experimental VIctory path only",
                 details: details,
-                candidateBackendIDs: [])
+                candidateBackendIDs: [victoryBackendID])
         }
 
         // Plain Windows PC executable → genuine Wine/GPTK candidate.

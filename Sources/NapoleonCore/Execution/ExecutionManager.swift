@@ -19,7 +19,7 @@ public final class ExecutionManager: ObservableObject {
     private let logsDirectory: URL
 
     public init() {
-        backends = [NativeMacBackend(), WineBackend(), GamePortingToolkitBackend()]
+        backends = [NativeMacBackend(), WineBackend(), GamePortingToolkitBackend(), XboxGDKBackend()]
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appending(path: "Napoleon/Logs", directoryHint: .isDirectory)
         logsDirectory = base ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support/Napoleon/Logs")
         Task { @MainActor in
@@ -144,6 +144,7 @@ public final class ExecutionManager: ObservableObject {
         for game in running {
             // Detect exits (process handles poll directly; bundles via isAlive).
             game.pollExit()
+            game.pollStage()
             game.recordBundleExit()
             if game.isAlive, let stats = await monitor.sample(pid: game.pid) {
                 game.updateStats(stats)
@@ -161,8 +162,12 @@ public final class ExecutionManager: ObservableObject {
         }
         let finished = running.filter { !$0.isAlive }
         for game in finished {
+            game.pollStage()
             await recordOutcome(for: game)
             await monitor.forget(pid: game.pid)
+            if let backend = backend(withID: game.backendID) {
+                await backend.gameDidEnd(game)
+            }
         }
         if !finished.isEmpty {
             let finishedIDs = Set(finished.map(\.id))

@@ -38,6 +38,7 @@ struct NapoleonCLI {
             print("  · \(wine.description) — \(wine.binaryPath) [\(wine.validated ? "validated" : "version query failed")]")
         }
         print("GPTK        : \(gptk?.summary ?? "not detected")")
+        await victoryStatusReport()
         print("────────────────────────────────────────────")
 
         // Game directory: argument 1 overrides the default (skip flags).
@@ -69,6 +70,29 @@ struct NapoleonCLI {
             }
             print("   verdict   : [\(title.verdict.status.rawValue)] \(title.verdict.headline)")
             for detail in title.verdict.details { print("     - \(detail)") }
+        }
+
+        // VIctory runtime status (Xbox GDK experimental path).
+        @MainActor
+        func victoryStatusReport() async {
+            await VIctoryRuntimeManager.shared.detect(force: true)
+            guard let victory = await VIctoryRuntimeManager.shared.installation else {
+                print("VIctory     : not detected — Xbox GDK execution refused")
+                return
+            }
+            print("VIctory     : \(victory.rootPath)")
+            print("Wine        : \(victory.winePath) \(victory.wineVersion ?? "(version query failed)")")
+            print("Wine arch   : \(victory.wineArchitecture)")
+            print("Patch stamp : \(victory.patchStamp?.isEmpty == false ? "present" : "MISSING")")
+            print("D3DMetal    : \(victory.d3dmetalPath ?? "not found")\(victory.d3dmetalVersion.map { " (v\($0))" } ?? "")")
+            print("victory.exe : \(victory.victoryExePath)")
+            print("Prefix      : \(victory.winePrefixPath)")
+            print("Rosetta     : \(RosettaDetector.isRosettaAvailable() ? "available" : "NOT installed")")
+            for component in victory.components {
+                let mark = component.state == .ok ? "✓" : "✗"
+                print("  \(mark) \(component.name): \(component.detail)")
+            }
+            print("Overall     : \(victory.isRunnable ? "RUNNABLE (experimental)" : "NOT RUNNABLE — missing \(victory.missingSummary)")")
         }
 
         // Native launch self-test (--selftest-native)

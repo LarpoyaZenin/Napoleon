@@ -5,8 +5,9 @@ import Darwin
 /// Executes genuine Windows PC games through an installed Wine runtime.
 ///
 /// Rules enforced here:
-///  - Wine must be detected AND validated (`wine --version` succeeds) before
-///    this backend reports ready.
+///  - Wine must be detected, validated (actual `wine --version` execution) AND
+///    runnable (layout complete, Rosetta available when the binary is x86-64)
+///    before this backend reports ready.
 ///  - Xbox GDK console executables are refused at the backend level too —
 ///    defense in depth on top of the compatibility classifier.
 ///  - A valid, isolated prefix is required before any launch.
@@ -15,7 +16,6 @@ public final class WineBackend: LaunchBackend {
     public nonisolated static let backendName = "Wine (Windows PC games)"
 
     private var detected: WineInstallation?
-    private var prefixReady: [String: Bool] = [:]
 
     public init() {}
 
@@ -26,16 +26,29 @@ public final class WineBackend: LaunchBackend {
                 name: Self.backendName,
                 status: .unavailable,
                 formats: [ExecutableFormat.peX64.label, ExecutableFormat.peX86.label],
-                note: "No validated Wine installation was found. Install Wine (e.g. `brew install --cask wine-stable`) or point Settings → Runtimes at an existing wine binary. Napoleon never installs runtimes silently.")
+                note: "No Wine installation was detected. Install Wine yourself (e.g. `brew install --cask wine-stable`) or select an existing binary in the Runtime Manager. Napoleon never installs runtimes silently.")
         }
-        let archNote = wine.architecture.contains("Rosetta")
-            ? "Runs under Rosetta 2." : "Native \(wine.architecture) build."
+        // Honest, stage-by-stage availability.
+        let status: BackendStatus = wine.isRunnable ? .ready : .unavailable
+        var notes: [String] = [
+            "\(wine.kind.provider) · \(wine.validationSummary)",
+            "Binary: \(wine.binaryPath)",
+        ]
+        if let layout = wine.runtimeLayout, !layout.isComplete {
+            notes.append("Runtime layout incomplete — missing \(layout.missingDescription).")
+        }
+        if wine.rosettaRequired {
+            notes.append(RosettaDetector.isRosettaAvailable()
+                ? "x86-64 binary executes through Rosetta 2."
+                : "x86-64 binary requires Rosetta 2, which is not installed — this runtime cannot execute until Rosetta is installed.")
+        }
+        notes.append("Games run in isolated prefixes under \(WinePrefixManager.shared.prefixRoot.path). Not for Xbox GDK console builds.")
         return BackendInfo(
             id: Self.backendID,
             name: Self.backendName,
-            status: wine.validated ? .ready : .unavailable,
+            status: status,
             formats: [ExecutableFormat.peX64.label, ExecutableFormat.peX86.label],
-            note: "\(wine.description) at \(wine.binaryPath). \(archNote) Games run in isolated prefixes under \(WinePrefixManager.shared.prefixRoot.path). Not for Xbox GDK console builds.")
+            note: notes.joined(separator: " "))
     }
 
     // MARK: Detection
@@ -48,7 +61,7 @@ public final class WineBackend: LaunchBackend {
     // MARK: Compatibility gate
 
     public func canLaunch(_ file: DiscoveredFile) -> Bool {
-        guard detected?.validated == true else { return false }
+        guard let wine = detected, wine.isRunnable else { return false }
         switch file.format {
         case .peX64, .peX86:
             // Defense in depth: never launch console-marked executables even
@@ -66,7 +79,7 @@ public final class WineBackend: LaunchBackend {
     // MARK: Launch
 
     public func launch(_ request: LaunchRequest) async throws -> RunningGame {
-        guard let wine = detected, wine.validated else {
+        guard let wine = detected, wine.isRunnable else {
             throw LaunchError.backendNotReady(Self.backendID)
         }
 
@@ -80,8 +93,9 @@ public final class WineBackend: LaunchBackend {
             prefixURL = await WinePrefixManager.shared.defaultPrefix(forGameNamed: request.titleName)
         }
 
-        if !(await WinePrefixManager.shared.isValidPrefix(prefixURL)) {
-            try await WinePrefixManager.shared.createPrefix(at: prefixURL, using: wineBinary)
+        if !(await WinePrefixManager.shared.isFullyInitialized(prefixURL)) {
+            try await WinePrefixManager.shared.createPrefix(
+                at: prefixURL, using: wineBinary, installation: wine)
         }
 
         let game = RunningGame(
@@ -96,6 +110,7 @@ public final class WineBackend: LaunchBackend {
         try WineProcessFactory.start(
             game: game,
             wineBinary: wineBinary,
+            installation: wine,
             target: request.file.url,
             arguments: request.arguments,
             environment: request.environment,
@@ -121,25 +136,34 @@ public final class WineBackend: LaunchBackend {
 // MARK: - Shared Wine process factory
 
 /// Constructs and starts the wine launcher process for both Wine-family
-/// backends. Process creation is verified before the caller reports success.
+/// backends. Uses the centralized RuntimeEnvironment builder; process creation
+/// is verified before the caller reports success. No shell interpolation ever
+/// happens — Foundation Process passes arguments verbatim, so paths with
+/// spaces are safe.
 @MainActor
 enum WineProcessFactory {
     static func start(game: RunningGame,
                       wineBinary: URL,
+                      installation: WineInstallation? = nil,
                       target: URL,
                       arguments: [String],
                       environment: [String: String],
                       workingDirectory: URL,
                       prefix: URL) throws {
+        // Centralized runtime environment (PATH prepend, WINEPREFIX), with the
+        // request's own overrides applied last.
+        let runtimeEnvironment = RuntimeEnvironment.wineEnvironment(
+            installation: installation,
+            wineBinaryPath: wineBinary.path,
+            prefixPath: prefix.path,
+            overrides: environment)
+
         let process = Process()
         process.executableURL = wineBinary
         // Wine takes the target executable as its first argument.
         process.arguments = [target.path] + arguments
         process.currentDirectoryURL = workingDirectory
-        var merged = ProcessInfo.processInfo.environment
-        merged["WINEPREFIX"] = prefix.path
-        for (key, value) in environment { merged[key] = value }
-        process.environment = merged
+        process.environment = runtimeEnvironment
 
         // Attach log redirection BEFORE spawning.
         game.attach(process: process)
@@ -194,7 +218,7 @@ public final class GamePortingToolkitBackend: LaunchBackend {
         return BackendInfo(
             id: Self.backendID,
             name: Self.backendName,
-            status: .ready,
+            status: status.wineVersion != nil ? .ready : .unavailable,
             formats: [ExecutableFormat.peX64.label],
             note: "GPTK Wine \(status.wineVersion ?? "(version query failed)") at \(winePath). \(d3dNote)")
     }
@@ -205,7 +229,7 @@ public final class GamePortingToolkitBackend: LaunchBackend {
     }
 
     public func canLaunch(_ file: DiscoveredFile) -> Bool {
-        guard let status, status.wineBinaryPath != nil else { return false }
+        guard let status, status.wineBinaryPath != nil, status.wineVersion != nil else { return false }
         guard file.format == .peX64 || file.format == .peX86 else { return false }
         let markers = Set(file.peAnalysis.markers.map { $0.lowercased() })
         let imports = Set(file.peAnalysis.imports.map { $0.lowercased() })
@@ -215,7 +239,7 @@ public final class GamePortingToolkitBackend: LaunchBackend {
     }
 
     public func launch(_ request: LaunchRequest) async throws -> RunningGame {
-        guard let status, let winePath = status.wineBinaryPath else {
+        guard let status, let winePath = status.wineBinaryPath, status.wineVersion != nil else {
             throw LaunchError.backendNotReady(Self.backendID)
         }
 
@@ -225,8 +249,9 @@ public final class GamePortingToolkitBackend: LaunchBackend {
         } else {
             prefixURL = await WinePrefixManager.shared.defaultPrefix(forGameNamed: request.titleName)
         }
-        if !(await WinePrefixManager.shared.isValidPrefix(prefixURL)) {
-            try await WinePrefixManager.shared.createPrefix(at: prefixURL, using: URL(fileURLWithPath: winePath))
+        if !(await WinePrefixManager.shared.isFullyInitialized(prefixURL)) {
+            try await WinePrefixManager.shared.createPrefix(
+                at: prefixURL, using: URL(fileURLWithPath: winePath))
         }
 
         let game = RunningGame(

@@ -11,6 +11,7 @@ struct RuntimeManagerView: View {
     @State private var confirmDeletePrefix: URL?
     @State private var newPrefixName = ""
     @State private var isBusy = false
+    @State private var selectedWinePath: String?
 
     var body: some View {
         ScrollView {
@@ -18,6 +19,7 @@ struct RuntimeManagerView: View {
                 backendSection
                 wineSection
                 gptkSection
+                victorySection
                 rosettaSection
                 prefixSection
             }
@@ -45,6 +47,7 @@ struct RuntimeManagerView: View {
         defer { isBusy = false }
         await state.refreshRuntimes()
         prefixes = await state.listPrefixes()
+        selectedWinePath = UserDefaults.standard.string(forKey: AppState.winePathKey)
     }
 
     private func deletePrefix(_ url: URL) async {
@@ -111,23 +114,10 @@ struct RuntimeManagerView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(state.wineInstallations) { wine in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(wine.description)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(Theme.textPrimary)
-                            Spacer()
-                            StatusBadge(
-                                text: wine.validated ? "Validated" : "Version query failed",
-                                color: wine.validated ? Theme.statusGreen : Theme.statusYellow)
-                        }
-                        Text(wine.binaryPath)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(Theme.textTertiary)
-                            .textSelection(.enabled)
-                    }
-                    .padding(12)
-                    .card(elevated: true)
+                    WineInstallationCard(
+                        wine: wine,
+                        isSelected: selectedWinePath == wine.binaryPath,
+                        onSelect: { Task { await selectWine(wine) } })
                 }
                 actionsRow {
                     Button("Refresh runtimes") { Task { await refreshAll() } }
@@ -136,6 +126,12 @@ struct RuntimeManagerView: View {
                 }
             }
         }
+    }
+
+    private func selectWine(_ wine: WineInstallation) async {
+        await state.setWinePath(wine.binaryPath)
+        selectedWinePath = wine.binaryPath
+        await refreshAll()
     }
 
     private var gptkSection: some View {
@@ -182,6 +178,85 @@ struct RuntimeManagerView: View {
                     if let gptkPath = UserDefaults.standard.string(forKey: AppState.gptkPathKey), !gptkPath.isEmpty {
                         Button("Clear custom path") { Task { await state.setGPTKPath(nil) } }
                     }
+                }
+            }
+        }
+    }
+
+    /// The external VIctory runtime: Napoleon's only path to experimental
+    /// Xbox GDK execution. Never marked runnable unless every required
+    /// component is validated on disk.
+    private var victorySection: some View {
+        section(title: "VIctory — Xbox GDK (experimental)", icon: "gamecontroller") {
+            VStack(alignment: .leading, spacing: 10) {
+                if let victory = state.victoryInstallation {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(victory.isRunnable
+                                     ? "VIctory Xbox compatibility stack — validated"
+                                     : "VIctory found — not runnable")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Theme.textPrimary)
+                                Text(victory.provider)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.textTertiary)
+                            }
+                            Spacer()
+                            StatusBadge(
+                                text: victory.isRunnable ? "Runnable" : "Not runnable",
+                                color: victory.isRunnable ? Theme.statusGreen : Theme.statusYellow)
+                        }
+                        Text(victory.rootPath)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(Theme.textTertiary)
+                            .textSelection(.enabled)
+                    }
+                    .padding(12)
+                    .card(elevated: true)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Components")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.textSecondary)
+                        ForEach(victory.components) { component in
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: component.state == .ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                                    .foregroundStyle(component.state == .ok ? Theme.statusGreen : Theme.statusYellow)
+                                    .font(.system(size: 11))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(component.name)
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Theme.textPrimary)
+                                    Text(component.detail)
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.textTertiary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .card(elevated: true)
+                } else {
+                    Text("VIctory (github.com/halfwave50/VIctory-macOS) was not detected. It is an external, separately installed compatibility project — Napoleon never installs it. Point Napoleon at its checkout below, or install and build it yourself (./setup.sh) to enable experimental Xbox GDK execution.")
+                        .font(.callout)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                actionsRow {
+                    Button("Set VIctory path…") {
+                        Task {
+                            let path = await Self.chooseFilePanel(title: "Choose the VIctory checkout root (the folder with .victory-root)")
+                            if let path { await state.setVictoryPath(path) }
+                        }
+                    }
+                    if UserDefaults.standard.string(forKey: AppState.victoryPathKey) != nil {
+                        Button("Clear VIctory path") { Task { await state.setVictoryPath(nil) } }
+                    }
+                    Button("Refresh runtimes") { Task { await refreshAll() } }
+                        .disabled(isBusy)
                 }
             }
         }
@@ -256,6 +331,58 @@ struct RuntimeManagerView: View {
                         .foregroundStyle(Theme.statusRed)
                 }
             }
+        }
+    }
+
+    /// One detected Wine installation with honest stage-by-stage status:
+    /// provider, version, architecture, Rosetta requirement, runtime layout
+    /// and validation diagnostic — plus a Select action to make it the
+    /// runtime used for launches.
+    private struct WineInstallationCard: View {
+        let wine: WineInstallation
+        let isSelected: Bool
+        let onSelect: () -> Void
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(wine.description)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.textPrimary)
+                        Text(wine.kind.label)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.textTertiary)
+                    }
+                    Spacer()
+                    StatusBadge(
+                        text: wine.isRunnable ? "Runnable"
+                              : wine.validated ? "Not runnable"
+                              : "Version query failed",
+                        color: wine.isRunnable ? Theme.statusGreen
+                              : wine.validated ? Theme.statusYellow : Theme.statusRed)
+                    if isSelected {
+                        Label("Selected", systemImage: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.accent)
+                    } else {
+                        Button("Select") { onSelect() }
+                            .controlSize(.small)
+                    }
+                }
+
+                Text(wine.binaryPath)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Theme.textTertiary)
+                    .textSelection(.enabled)
+
+                Text(wine.validationSummary)
+                    .font(.caption)
+                    .foregroundStyle(wine.isRunnable ? Theme.textSecondary : Theme.statusYellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .card(elevated: true)
         }
     }
 

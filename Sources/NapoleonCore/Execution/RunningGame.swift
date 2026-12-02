@@ -63,6 +63,10 @@ public final class RunningGame: Identifiable, ObservableObject {
     @Published public internal(set) var stats: ProcessStats = .unavailable
     @Published public internal(set) var exitCode: Int32?
     @Published public internal(set) var terminationReason: String?
+    /// Optional per-backend launch stage (set by XboxGDKBackend — see
+    /// VIctoryLaunchStage). Only reported with real runtime evidence.
+    @Published public internal(set) var stageDescription: String?
+    private var stageTrackingEnabled = false
 
     private let stdoutLogURL: URL
     private let stderrLogURL: URL
@@ -141,6 +145,30 @@ public final class RunningGame: Identifiable, ObservableObject {
     }
 
     // MARK: Lifecycle
+
+    /// Enables launch-stage parsing of captured runtime output. Only backends
+    /// with genuine stage evidence turn this on.
+    func enableStageTracking() {
+        stageTrackingEnabled = true
+    }
+
+    /// Parses the captured output for backend-reported launch stages. Called
+    /// from the monitor loop; enriches crash reasons with the runtime's own
+    /// failure message.
+    func pollStage() {
+        guard stageTrackingEnabled, exitCode == nil || stageDescription == nil else { return }
+        let report = VIctoryStageParser.parse(stdoutTail: logTail(maxBytes: 16384))
+        guard let report, stageDescription != report.detail else { return }
+        stageDescription = "\(report.stage.label) — \(report.detail)"
+        if report.stage == .failed {
+            switch state {
+            case .crashed, .exitedNormally, .terminatedByUser:
+                terminationReason = "\(report.detail) (exit code \(exitCode.map(String.init) ?? "—"))"
+            default:
+                break
+            }
+        }
+    }
 
     /// Polls a process handle for exit and records it. Called from the main
     /// actor monitor loop — deliberately avoids creating Tasks from Process

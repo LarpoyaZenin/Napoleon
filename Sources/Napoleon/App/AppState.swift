@@ -24,6 +24,7 @@ public final class AppState {
     public private(set) var wineInstallations: [WineInstallation] = []
     public private(set) var gptkStatus: GPTKStatus?
     public private(set) var rosettaAvailable = false
+    public private(set) var victoryInstallation: VIctoryInstallation?
 
     /// Last launch attempt message (success or honest failure reason).
     @ObservationIgnored
@@ -34,6 +35,7 @@ public final class AppState {
     public let execution = ExecutionManager()
     private let scanner = GameScanner()
     private let runtime = RuntimeManager.shared
+    private let victory = VIctoryRuntimeManager.shared
 
     // MARK: Settings keys
 
@@ -43,6 +45,7 @@ public final class AppState {
     public static let accentKey = "napoleon.accent"
     public static let winePathKey = RuntimeManager.winePathKey
     public static let gptkPathKey = RuntimeManager.gptkPathKey
+    public static let victoryPathKey = VIctoryRuntimeManager.victoryPathKey
     public static let prefixRootKey = WinePrefixManager.prefixRootKey
 
     public static func launchArgumentsKey(for executablePath: String) -> String {
@@ -70,11 +73,13 @@ public final class AppState {
 
     private func bootstrapRuntimes() async {
         await runtime.detectAll()
+        await victory.detect()
         await execution.refreshBackends()
         backends = execution.backendInfos()
         wineInstallations = await runtime.wines
         gptkStatus = await runtime.gptk
         rosettaAvailable = await runtime.rosettaAvailable
+        victoryInstallation = await victory.installation
     }
 
     // MARK: Lifecycle
@@ -131,11 +136,21 @@ public final class AppState {
 
     public func refreshRuntimes() async {
         await runtime.detectAll(force: true)
+        await victory.detect(force: true)
         await execution.refreshBackends()
         backends = execution.backendInfos()
         wineInstallations = await runtime.wines
         gptkStatus = await runtime.gptk
         rosettaAvailable = await runtime.rosettaAvailable
+        victoryInstallation = await victory.installation
+        await refreshLogs()
+    }
+
+    public func setVictoryPath(_ path: String?) async {
+        await victory.configurePath(path)
+        victoryInstallation = await victory.installation
+        await execution.refreshBackends()
+        backends = execution.backendInfos()
         await refreshLogs()
     }
 
